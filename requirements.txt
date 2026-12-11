@@ -1,0 +1,29 @@
+# ===== Agent 框架（MAF）=====
+# 不裝 agent-framework 總套件（會帶入二十多個子套件，pip 解析不出來），
+# 只裝用得到的子套件；版本固定為課堂環境已驗證可共存的組合。
+agent-framework-core==1.19.0            # Agent、MCP 工具、SkillsProvider
+agent-framework-openai==1.14.4          # OpenAIChatClient（接 Azure OpenAI）
+agent-framework-orchestrations==1.2.0   # 多重 Agent 編排
+agent-framework-devui==1.0.0b260918     # 開發除錯介面
+agent-framework-ollama==1.0.0b260813    # Ollama 備案
+
+# ===== MCP =====
+# agent-framework-core 1.19 需要 mcp<2，fastmcp 3/4 需要 mcp 2，
+# 所以只能用 fastmcp 2.x（基本的 FastMCP / @mcp.tool 寫法相同）
+mcp==1.30.0
+fastmcp>=2.14,<3
+
+# ===== 介面 =====
+chainlit>=2.12,<3
+
+# ===== 資料來源與計算 =====
+yfinance>=0.2.50
+pandas>=2.2
+httpx>=0.28
+
+# ===== 設定 =====
+python-dotenv>=1.2
+
+# ===== 測試 =====
+pytest>=8
+pytest-asyncio>=0.24

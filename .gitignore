@@ -1,0 +1,29 @@
+# ===== 機密：絕對不提交 =====
+.env
+**/.env
+
+# ===== 虛擬環境 / 快取 =====
+.venv/
+**/.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# ===== Chainlit 執行時產生 =====
+.chainlit/
+.files/
+
+# ===== 課堂範例（含自己的 .env 與 venv，不納入專案） =====
+course_examples/
+
+# ===== 執行時資料（持倉、交易紀錄、用量）=====
+data/*
+!data/.gitkeep
+!data/replay/
+data/replay/*
+!data/replay/.gitkeep
+
+# ===== 編輯器 =====
+.vscode/*
+!.vscode/settings.json
+.idea/

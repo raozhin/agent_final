@@ -1,0 +1,125 @@
+"""專案設定：從環境變數（.env）讀取模型、模式、預算等設定。
+
+所有 API key 只從環境變數讀取，不寫死在程式碼裡。
+其他模組一律透過 `from config import settings` 取得設定。
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+# 專案根目錄與資料夾
+BASE_DIR = Path(__file__).resolve().parent
+DATA_DIR = BASE_DIR / "data"
+REPLAY_DIR = DATA_DIR / "replay"
+SKILLS_DIR = BASE_DIR / "skills"
+USAGE_LOG_PATH = DATA_DIR / "usage_log.csv"
+
+# 載入 .env（若不存在也不會報錯；已存在的系統環境變數優先）
+load_dotenv(BASE_DIR / ".env")
+
+VALID_PROVIDERS = ("azure", "ollama")
+VALID_MODES = ("live", "replay")
+
+
+def _get_bool(name: str, default: bool) -> bool:
+    """讀取布林值環境變數，接受 true/false/1/0/yes/no。"""
+    raw = os.getenv(name)
+    if raw is None or raw.strip() == "":
+        return default
+    return raw.strip().lower() in ("1", "true", "yes", "on")
+
+
+def _get_float(name: str, default: float) -> float:
+    raw = os.getenv(name)
+    if raw is None or raw.strip() == "":
+        return default
+    return float(raw)
+
+
+def _get_int(name: str, default: int) -> int:
+    raw = os.getenv(name)
+    if raw is None or raw.strip() == "":
+        return default
+    return int(raw)
+
+
+def _get_choice(name: str, default: str, choices: tuple[str, ...]) -> str:
+    """讀取限定選項的環境變數，不合法時直接報錯，避免設定打錯卻沒發現。"""
+    value = (os.getenv(name) or default).strip().lower()
+    if value not in choices:
+        raise ValueError(f"{name}={value!r} 不合法，必須是 {choices} 之一")
+    return value
+
+
+@dataclass
+class Settings:
+    """集中管理的設定值。測試時可直接建立 Settings(...) 覆寫。"""
+
+    # ===== 模型 =====
+    model_provider: str = "azure"
+    azure_endpoint: str = ""
+    azure_api_key: str = field(default="", repr=False)  # repr=False：印出設定時不洩漏金鑰
+    azure_deployment: str = ""
+    azure_orchestrator_deployment: str = ""
+    ollama_host: str = "http://localhost:11434"
+    ollama_model: str = "qwen2.5:7b"
+
+    # ===== 模式 =====
+    mode: str = "replay"
+
+    # ===== 預算控管 =====
+    budget_limit_usd: float = 90.0
+    price_input_per_1m: float = 0.25
+    price_output_per_1m: float = 2.00
+    max_agent_rounds: int = 8
+    auto_analysis_interval_min: int = 0
+
+    # ===== 人機協作 / 模擬帳戶 =====
+    require_order_confirmation: bool = True
+    initial_cash_twd: float = 1_000_000
+
+    @property
+    def orchestrator_deployment(self) -> str:
+        """協調者使用的部署名稱；未另外指定時沿用 mini 模型。"""
+        return self.azure_orchestrator_deployment or self.azure_deployment
+
+    def missing_azure_settings(self) -> list[str]:
+        """回傳缺少的 Azure 設定名稱，供啟動時提示使用者。"""
+        missing = []
+        if not self.azure_endpoint:
+            missing.append("AZURE_OPENAI_ENDPOINT")
+        if not self.azure_api_key:
+            missing.append("AZURE_OPENAI_API_KEY")
+        if not self.azure_deployment:
+            missing.append("AZURE_OPENAI_CHAT_DEPLOYMENT_NAME")
+        return missing
+
+
+def load_settings() -> Settings:
+    """從環境變數建立 Settings。"""
+    return Settings(
+        model_provider=_get_choice("MODEL_PROVIDER", "azure", VALID_PROVIDERS),
+        azure_endpoint=os.getenv("AZURE_OPENAI_ENDPOINT", ""),
+        azure_api_key=os.getenv("AZURE_OPENAI_API_KEY", ""),
+        azure_deployment=os.getenv("AZURE_OPENAI_CHAT_DEPLOYMENT_NAME", ""),
+        azure_orchestrator_deployment=os.getenv("AZURE_OPENAI_ORCHESTRATOR_DEPLOYMENT_NAME", ""),
+        ollama_host=os.getenv("OLLAMA_HOST", "http://localhost:11434"),
+        ollama_model=os.getenv("OLLAMA_MODEL", "qwen2.5:7b"),
+        mode=_get_choice("MODE", "replay", VALID_MODES),
+        budget_limit_usd=_get_float("BUDGET_LIMIT_USD", 90.0),
+        price_input_per_1m=_get_float("PRICE_INPUT_PER_1M", 0.25),
+        price_output_per_1m=_get_float("PRICE_OUTPUT_PER_1M", 2.00),
+        max_agent_rounds=_get_int("MAX_AGENT_ROUNDS", 8),
+        auto_analysis_interval_min=_get_int("AUTO_ANALYSIS_INTERVAL_MIN", 0),
+        require_order_confirmation=_get_bool("REQUIRE_ORDER_CONFIRMATION", True),
+        initial_cash_twd=_get_float("INITIAL_CASH_TWD", 1_000_000),
+    )
+
+
+# 全域設定物件
+settings = load_settings()
