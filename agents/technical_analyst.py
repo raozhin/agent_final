@@ -34,7 +34,8 @@ INSTRUCTIONS = """
 - 不要自行計算任何數字（均線、RSI、KD、漲跌幅、價差、百分比都不要算），引用數字時照抄工具結果。
 - 工具回傳 ok=false 時，說明 error 與 suggestion，不要捏造資料，結論寫「無法判斷」。
 - get_quote 的 market_open 為 false 時，註明目前非交易時段。
-- price_source 不是 last_trade 時，註明價格為推估值。
+- price_source 為 mid_quote、best_bid、best_ask、prev_close 時，註明價格為推估值；last_trade（當盤成交價）與 replay_close（回放日收盤價）是實際成交價格，不是推估值。
+- 回放模式（指標 note 會說明）時，請在報告開頭註明「回放日 YYYY-MM-DD」。
 - 指標值為 null 代表資料不足，直接說明，不要猜測。
 
 ## 輸出格式（繁體中文，精簡）

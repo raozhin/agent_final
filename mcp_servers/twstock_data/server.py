@@ -205,7 +205,7 @@ def create_server(service: TwStockService | None = None) -> FastMCP:
     @mcp.tool
     async def get_quote(symbol: str) -> dict:
         """查詢單一股票即時報價。symbol 為台股代號，例如 "2330"。
-        price_source 說明價格來源：last_trade 成交價、mid_quote 買賣中間價、best_bid/best_ask 單邊報價、prev_close 昨收。"""
+        price_source 說明價格來源：last_trade 成交價、mid_quote 買賣中間價、best_bid/best_ask 單邊報價、prev_close 昨收、replay_close 回放日收盤價（實際成交價）。"""
         return await svc.get_quote(symbol)
 
     @mcp.tool

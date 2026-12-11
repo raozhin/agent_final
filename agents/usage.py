@@ -154,6 +154,9 @@ def budget_message(ledger: UsageLedger | None = None) -> str:
 def _count_web_search_calls(response) -> int:
     """計算回應中網路搜尋工具的呼叫次數（另外計費）。
 
+    包含 search（搜尋）與 open_page（開網頁）等動作；max_tool_calls 只限制搜尋次數，
+    這裡全部計入是偏保守（高估）的估算，對預算控管較安全。
+
     MAF 會把 OpenAI 的 web_search_call 轉成 type="search_tool_call"、tool_name="web_search" 的內容。
     """
     ids = set()
