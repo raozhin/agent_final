@@ -22,6 +22,9 @@ USAGE_LOG_PATH = DATA_DIR / "usage_log.csv"
 # 載入 .env（若不存在也不會報錯；已存在的系統環境變數優先）
 load_dotenv(BASE_DIR / ".env")
 
+# 模擬帳戶檔；可用 PAPER_ACCOUNT_PATH 覆寫（整合測試時避免動到正式帳戶）
+ACCOUNT_PATH = Path(os.getenv("PAPER_ACCOUNT_PATH") or DATA_DIR / "paper_account.json")
+
 VALID_PROVIDERS = ("azure", "ollama")
 VALID_MODES = ("live", "replay")
 
@@ -82,6 +85,9 @@ class Settings:
     # ===== 人機協作 / 模擬帳戶 =====
     require_order_confirmation: bool = True
     initial_cash_twd: float = 1_000_000
+    allow_odd_lot: bool = False             # 是否允許零股（非 1000 股倍數）
+    allow_after_hours_orders: bool = False  # 非交易時段是否允許即時模式模擬下單（開發測試用）
+    commission_discount: float = 1.0        # 手續費折扣，例如 6 折填 0.6
 
     @property
     def orchestrator_deployment(self) -> str:
@@ -118,6 +124,9 @@ def load_settings() -> Settings:
         auto_analysis_interval_min=_get_int("AUTO_ANALYSIS_INTERVAL_MIN", 0),
         require_order_confirmation=_get_bool("REQUIRE_ORDER_CONFIRMATION", True),
         initial_cash_twd=_get_float("INITIAL_CASH_TWD", 1_000_000),
+        allow_odd_lot=_get_bool("ALLOW_ODD_LOT", False),
+        allow_after_hours_orders=_get_bool("ALLOW_AFTER_HOURS_ORDERS", False),
+        commission_discount=_get_float("COMMISSION_DISCOUNT", 1.0),
     )
 
 

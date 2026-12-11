@@ -39,8 +39,10 @@ from mcp_servers.twstock_data.history import (  # noqa: E402
 from mcp_servers.twstock_data.http_utils import fetch_json  # noqa: E402
 from mcp_servers.twstock_data.market_hours import HolidayCalendar, market_status  # noqa: E402
 from mcp_servers.twstock_data.realtime import (  # noqa: E402
+    SHARED_LIMITER_PATH,
     QuoteError,
     RealtimeQuoteClient,
+    SharedRateLimiter,
     normalize_symbol,
 )
 from tools.indicators import indicator_snapshot  # noqa: E402
@@ -78,7 +80,8 @@ class TwStockService:
     @classmethod
     def default(cls) -> "TwStockService":
         return cls(
-            quotes=RealtimeQuoteClient(fetch_json),
+            # 與模擬帳戶 Server 共用限速，確保合計每 5 秒最多 1 次請求
+            quotes=RealtimeQuoteClient(fetch_json, limiter=SharedRateLimiter(SHARED_LIMITER_PATH)),
             history=HistoryClient(),
             daily=TwseDailyClient(fetch_json),
             calendar=HolidayCalendar(fetch_json),

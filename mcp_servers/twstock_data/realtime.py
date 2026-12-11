@@ -15,9 +15,11 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import sys
 import time as _time
 from datetime import datetime
-from typing import Awaitable, Callable
+from pathlib import Path
+from typing import Awaitable, Callable, Protocol
 
 from .market_hours import TPE
 
@@ -27,6 +29,8 @@ MIS_URL = "https://mis.twse.com.tw/stock/api/getStockInfo.jsp"
 MIN_REQUEST_INTERVAL = 5.0   # 秒：兩次請求的最小間隔
 QUOTE_CACHE_TTL = 5.0        # 秒：同一檔股票的快取時間
 MAX_SYMBOLS_PER_REQUEST = 20
+# 兩個 MCP Server 共用的限速狀態檔
+SHARED_LIMITER_PATH = Path(__file__).resolve().parents[2] / "data" / ".mis_rate_limit"
 
 _SYMBOL_RE = re.compile(r"^[0-9]{4,6}[A-Z]?$")
 
@@ -76,6 +80,94 @@ class RateLimiter:
                     waited = wait
             self._last = self._clock()
             return waited
+
+
+class SharedRateLimiter:
+    """跨 process 共用的限速器。
+
+    台股資料 Server 與模擬帳戶 Server 是兩個不同的 process，都會向 mis.twse 請求，
+    若各自限速，合計可能超過「每 5 秒 1 次」。這裡用一個狀態檔記錄
+    「下一個可用的請求時間點」，以作業系統檔案鎖確保同時只有一個 process 讀寫：
+
+    1. 鎖住檔案 → 讀出 next_slot
+    2. 我的時段 = max(現在, next_slot)；寫回 next_slot = 我的時段 + min_interval
+    3. 解鎖 → 睡到我的時段再發請求
+    睡眠期間不持有鎖，其他 process 可以繼續排隊預約下一個時段。
+    """
+
+    def __init__(
+        self,
+        state_path: str | Path,
+        min_interval: float = MIN_REQUEST_INTERVAL,
+        clock: Callable[[], float] = _time.time,   # 跨 process 必須用牆上時間
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    ):
+        self.state_path = Path(state_path)
+        self.min_interval = min_interval
+        self._clock = clock
+        self._sleep = sleep
+
+    async def acquire(self) -> float:
+        slot = await asyncio.to_thread(self._reserve_slot)
+        wait = slot - self._clock()
+        if wait > 0:
+            await self._sleep(wait)
+            return wait
+        return 0.0
+
+    def _reserve_slot(self) -> float:
+        self.state_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(self.state_path, "a+b") as f:
+            _lock_file(f)
+            try:
+                f.seek(0)
+                raw = f.read().decode("ascii", errors="ignore").strip()
+                try:
+                    next_slot = float(raw) if raw else 0.0
+                except ValueError:
+                    next_slot = 0.0
+                now = self._clock()
+                # 防呆：狀態檔時間異常地遠在未來（例如時鐘被調過），就重新開始
+                if next_slot > now + 60:
+                    next_slot = 0.0
+                slot = max(now, next_slot)
+                f.seek(0)
+                f.truncate()
+                f.write(f"{slot + self.min_interval:.3f}".encode("ascii"))
+                f.flush()
+                return slot
+            finally:
+                _unlock_file(f)
+
+
+def _lock_file(f) -> None:
+    """取得檔案的獨佔鎖（會等待其他 process 釋放）。"""
+    if sys.platform == "win32":
+        import msvcrt
+
+        f.seek(0)
+        while True:
+            try:
+                msvcrt.locking(f.fileno(), msvcrt.LK_LOCK, 1)
+                return
+            except OSError:  # LK_LOCK 約 10 秒後仍拿不到會丟例外，繼續等
+                continue
+    else:
+        import fcntl
+
+        fcntl.flock(f.fileno(), fcntl.LOCK_EX)
+
+
+def _unlock_file(f) -> None:
+    if sys.platform == "win32":
+        import msvcrt
+
+        f.seek(0)
+        msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+    else:
+        import fcntl
+
+        fcntl.flock(f.fileno(), fcntl.LOCK_UN)
 
 
 class TTLCache:
@@ -188,13 +280,19 @@ def parse_quote(item: dict) -> dict:
 # 用戶端
 # ---------------------------------------------------------------------------
 
+class Limiter(Protocol):
+    """RateLimiter 與 SharedRateLimiter 共同的介面。"""
+
+    async def acquire(self) -> float: ...
+
+
 class RealtimeQuoteClient:
     """即時報價用戶端：先查快取，沒有的才合併成一次請求並經過限速。"""
 
     def __init__(
         self,
         fetch_json: Callable[..., Awaitable[object]],
-        limiter: RateLimiter | None = None,
+        limiter: "Limiter | None" = None,
         cache: TTLCache | None = None,
     ):
         self._fetch_json = fetch_json
