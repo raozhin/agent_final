@@ -75,7 +75,14 @@ def web_search_tool(client):
     )
 
 
-def create_news_agent(client=None, tools=None, skills: bool = True) -> Agent:
+def replay_note(as_of) -> str:
+    """回放模式的額外指示：只能採用回放日以前的新聞（避免偷看未來）。"""
+    return (f"\n\n## 歷史回放模式\n目前模擬的日期是 {as_of}。只能採用 {as_of} 當天或之前 7 天內發布的新聞；"
+            f"{as_of} 之後發布的新聞一律不得使用、也不要提到。搜尋時在關鍵字加上年月。"
+            "若找不到該期間的新聞，結論寫「無重大消息」。")
+
+
+def create_news_agent(client=None, tools=None, skills: bool = True, as_of=None) -> Agent:
     if client is None:
         from agents.llm import create_chat_client
 
@@ -87,6 +94,8 @@ def create_news_agent(client=None, tools=None, skills: bool = True) -> Agent:
     if not tools:
         instructions += "\n\n注意：目前沒有可用的網路搜尋工具，請直接回覆「新聞面結論：無法判斷」並說明無法搜尋。"
         skills = False  # 不能搜尋就不需要判讀方法，省 token
+    if as_of is not None:
+        instructions += replay_note(as_of)
     providers = None
     if skills:  # Agent Skills：新聞判讀方法
         from agents.skills import NEWS, load_instruction, skills_provider
@@ -97,8 +106,10 @@ def create_news_agent(client=None, tools=None, skills: bool = True) -> Agent:
                  context_providers=providers)
 
 
-def build_prompt(symbol: str, name: str | None = None) -> str:
+def build_prompt(symbol: str, name: str | None = None, as_of=None) -> str:
     target = f"{symbol} {name}" if name else symbol
+    if as_of is not None:
+        return f"請搜尋並分析台股 {target} 在 {as_of}（含）之前 7 天的新聞面情緒。"
     return f"請搜尋並分析台股 {target} 近 7 天的新聞面情緒。"
 
 

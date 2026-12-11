@@ -62,6 +62,16 @@ def _error(exc: Exception) -> dict:
     return {"ok": False, "error": f"{type(exc).__name__}: {exc}", "suggestion": REPLAY_SUGGESTION}
 
 
+from config import settings  # noqa: E402
+from mcp_servers.twstock_data.replay import (  # noqa: E402
+    ReplayDailyClient,
+    ReplayHistoryClient,
+    ReplayQuoteClient,
+    replay_market_status,
+)
+from mcp_servers.twstock_data.replay import default_data as default_replay_data  # noqa: E402
+
+
 class TwStockService:
     """實際的業務邏輯；MCP 工具只是薄薄一層包裝，方便單元測試直接替換用戶端。"""
 
@@ -70,15 +80,19 @@ class TwStockService:
         quotes: RealtimeQuoteClient,
         history: HistoryClient,
         daily: TwseDailyClient,
-        calendar: HolidayCalendar,
+        calendar: HolidayCalendar | None,
+        replay=None,
     ):
         self.quotes = quotes
         self.history = history
         self.daily = daily
         self.calendar = calendar
+        self.replay = replay   # 回放模式時為 ReplayData，市場狀態改用回放日
 
     @classmethod
     def default(cls) -> "TwStockService":
+        if settings.mode == "replay":
+            return cls.replay_mode(default_replay_data())
         return cls(
             # 與模擬帳戶 Server 共用限速，確保合計每 5 秒最多 1 次請求
             quotes=RealtimeQuoteClient(fetch_json, limiter=SharedRateLimiter(SHARED_LIMITER_PATH)),
@@ -87,7 +101,15 @@ class TwStockService:
             calendar=HolidayCalendar(fetch_json),
         )
 
+    @classmethod
+    def replay_mode(cls, data) -> "TwStockService":
+        """歷史回放：報價、日 K、盤後資料都從回放資料讀取，不連網路。"""
+        return cls(quotes=ReplayQuoteClient(data), history=ReplayHistoryClient(data),
+                   daily=ReplayDailyClient(data), calendar=None, replay=data)
+
     async def market_status(self) -> dict:
+        if self.replay is not None:
+            return replay_market_status(self.replay)
         holidays = await self.calendar.get()
         status = market_status(holidays=holidays)
         if self.calendar.last_error:
@@ -138,6 +160,8 @@ class TwStockService:
             note = "指標以已收盤的日 K 計算。"
             if info["excluded_partial_today"]:
                 note += "今天的 K 線尚未收盤，已排除；盤中價格請另查即時報價。"
+            if info.get("replay_date"):
+                note = f"回放模式：指標只用到回放日 {info['replay_date']} 收盤為止的日 K。"
             return {"ok": True, **info, "note": note, "indicators": snapshot}
         except Exception as exc:
             return _error(exc)

@@ -122,7 +122,7 @@ class ChatOrchestrator:
             self._mcp_tools.append(tool)
             technical_agent = technical_analyst.create_technical_agent(tools=[tool])
         if news_agent is None:
-            news_agent = news_sentiment.create_news_agent()
+            news_agent = news_sentiment.create_news_agent(as_of=self.workflow.replay_date())
 
         # 子 Agent 包成工具（課堂範例的 as_tool 寫法）
         tech_tool = technical_agent.as_tool(

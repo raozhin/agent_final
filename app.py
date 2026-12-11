@@ -34,6 +34,7 @@ from ui.formatting import (  # noqa: E402
     market_status_md,
     orders_md,
     positions_risk_md,
+    replay_status_md,
     welcome_md,
 )
 
@@ -51,11 +52,29 @@ TOOL_LABELS = {
 
 def main_actions() -> list[cl.Action]:
     """主要按鈕（每則訊息都要新建，Action 的 id 不能重複使用）。"""
-    return [
+    actions = [
         cl.Action(name="run_analysis", payload={}, label="🔎 手動分析一檔股票"),
         cl.Action(name="show_account", payload={}, label="📊 持倉與損益"),
         cl.Action(name="check_positions", payload={}, label="🩺 巡檢持股"),
     ]
+    if config.settings.mode == "replay":
+        actions += [
+            cl.Action(name="replay_next", payload={}, label="⏭️ 下一個交易日"),
+            cl.Action(name="replay_set_date", payload={}, label="📅 設定回放日"),
+        ]
+    return actions
+
+
+def _replay_md() -> str | None:
+    """回放模式時回傳回放狀態說明；即時模式回傳 None。"""
+    if config.settings.mode != "replay":
+        return None
+    from mcp_servers.twstock_data.replay import ReplayDataError, default_data
+
+    try:
+        return replay_status_md(default_data().status())
+    except ReplayDataError as exc:
+        return replay_status_md(None, str(exc))
 
 
 @asynccontextmanager
@@ -136,7 +155,14 @@ async def _refresh_panel() -> None:
     acct = await account.get_account()
     history = await account.get_order_history(limit=10)
     content = account_panel_md(acct) + "\n\n" + orders_md(history.get("orders") or [])
-    await cl.ElementSidebar.set_title("持倉與損益")
+    title = "持倉與損益"
+    if config.settings.mode == "replay":
+        replay_date = getattr(account.prices, "replay_date", None)
+        try:
+            title += f"（回放 {replay_date()}）" if replay_date else ""
+        except Exception:
+            pass
+    await cl.ElementSidebar.set_title(title)
     await cl.ElementSidebar.set_elements([cl.Text(name="帳戶", content=content)])
 
 
@@ -172,7 +198,8 @@ async def on_chat_start():
         return
     status = await _market_status()
     await cl.Message(
-        content=welcome_md(s.mode, describe_model("orchestrator"), s.require_order_confirmation, status),
+        content=welcome_md(s.mode, describe_model("orchestrator"), s.require_order_confirmation, status,
+                           _replay_md()),
         actions=main_actions(),
     ).send()
     await _refresh_panel()
@@ -194,10 +221,13 @@ async def on_settings_update(new: dict):
         config.set_mode(mode)
         await _close_services()       # MCP 子行程要用新模式重新啟動
         _build_services()
-        notes.append(f"已切換為{MODE_LABELS[mode]}")
+        notes.append(f"已切換為{MODE_LABELS[mode]}（{'回放帳戶' if mode == 'replay' else '即時帳戶'}）")
         notes.append(market_status_md(await _market_status(), mode))
+        if _replay_md():
+            notes.append(_replay_md())
     if notes:
-        await cl.Message(content="\n\n".join(notes)).send()
+        await cl.Message(content="\n\n".join(notes), actions=main_actions()).send()
+        await _refresh_panel()
 
 
 @cl.on_chat_end
@@ -289,3 +319,48 @@ async def on_check_positions(action: cl.Action):
     if account is None:
         return
     await cl.Message(content=positions_risk_md(await account.check_positions_risk())).send()
+
+
+# ---------------------------------------------------------------------------
+# 歷史回放
+# ---------------------------------------------------------------------------
+
+async def _after_replay_move(new_date) -> None:
+    """回放日變更後：重建服務（新聞 Agent 要知道新的日期）、顯示持股巡檢、更新面板。"""
+    await _close_services()
+    _build_services()
+    account = cl.user_session.get("account")
+    check = await account.check_positions_risk()
+    await cl.Message(content=f"{_replay_md()}\n\n{positions_risk_md(check)}", actions=main_actions()).send()
+    await _refresh_panel()
+
+
+@cl.action_callback("replay_next")
+async def on_replay_next(action: cl.Action):
+    from mcp_servers.twstock_data.replay import ReplayDataError, default_data
+
+    try:
+        new_date = default_data().advance(1)
+    except ReplayDataError as exc:
+        await cl.ErrorMessage(content=str(exc)).send()
+        return
+    await _after_replay_move(new_date)
+
+
+@cl.action_callback("replay_set_date")
+async def on_replay_set_date(action: cl.Action):
+    from datetime import date
+
+    from mcp_servers.twstock_data.replay import ReplayDataError, default_data
+
+    async with ui_task():
+        res = await cl.AskUserMessage(content="請輸入回放日期（例如 2026-11-20）：", timeout=120).send()
+        text = (res or {}).get("output", "").strip()
+        if not text:
+            return
+        try:
+            new_date = default_data().set_date(date.fromisoformat(text))
+        except (ValueError, ReplayDataError) as exc:
+            await cl.ErrorMessage(content=f"無法設定回放日：{exc}").send()
+            return
+        await _after_replay_move(new_date)

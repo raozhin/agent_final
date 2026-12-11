@@ -141,8 +141,8 @@ class AgentSet:
         tool = self._track(twstock_data_tool(["get_indicators", "get_quote", "get_kline", "market_status"]))
         return technical_analyst.create_technical_agent(tools=[tool])
 
-    def news(self) -> Agent:
-        return news_sentiment.create_news_agent()
+    def news(self, as_of=None) -> Agent:
+        return news_sentiment.create_news_agent(as_of=as_of)
 
     def decision(self) -> Agent:
         return create_decision_agent()
@@ -186,6 +186,15 @@ class TradingWorkflow:
         self.require_confirmation = (
             settings.require_order_confirmation if require_confirmation is None else require_confirmation
         )
+
+    def replay_date(self):
+        """回放模式時回傳回放日（date），即時模式回傳 None。"""
+        fn = getattr(getattr(self.account, "prices", None), "replay_date", None)
+        try:
+            return fn() if callable(fn) else None
+        except Exception:   # 回放資料有問題時，新聞照常搜尋，不讓流程中斷
+            logger.warning("讀取回放日失敗", exc_info=True)
+            return None
 
     @classmethod
     def default(cls) -> "TradingWorkflow":
@@ -255,10 +264,11 @@ class TradingWorkflow:
         # ---- 1. 技術面 ∥ 新聞面（平行） ----
         await emit("stage", "技術分析 ∥ 新聞情緒（平行執行）", {})
         tech_prompt = technical_analyst.build_prompt(code, user_note)
-        news_prompt = news_sentiment.build_prompt(code, report.name)
+        as_of = self.replay_date()
+        news_prompt = news_sentiment.build_prompt(code, report.name, as_of)
         tech_res, news_res = await asyncio.gather(
             self._run_agent(technical_analyst.NAME, self.agents.technical(), tech_prompt, emit, report),
-            self._run_agent(news_sentiment.NAME, self.agents.news(), news_prompt, emit, report),
+            self._run_agent(news_sentiment.NAME, self.agents.news(as_of), news_prompt, emit, report),
         )
         report.technical_text = (tech_res.text if tech_res else "") or technical_analyst.INCOMPLETE_MESSAGE
         report.news_text = (news_res.text if news_res else "") or news_sentiment.INCOMPLETE_MESSAGE

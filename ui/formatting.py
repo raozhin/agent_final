@@ -36,7 +36,7 @@ def market_status_md(status: dict | None, mode: str) -> str:
     icon = "🟢" if status.get("is_open") else "🔴"
     message = status.get("message", "")
     if mode == "replay":  # 已在回放模式，拿掉「建議切換 replay」的句子
-        message = "".join(f"{x}。" for x in message.split("。") if x and "replay" not in x)
+        message = "".join(f"{x}。" for x in message.split("。") if x and "建議切換 replay" not in x)
     text = f"{icon} {message}"
     if mode == "live" and not status.get("is_open"):
         text += "\n\n> 目前是即時模式但非交易時段，可在左下角「⚙️ 設定」切換為 replay 模式。"
@@ -45,7 +45,18 @@ def market_status_md(status: dict | None, mode: str) -> str:
     return text
 
 
-def welcome_md(mode: str, model: str, require_confirmation: bool, status: dict | None) -> str:
+def replay_status_md(st: dict | None, error: str | None = None) -> str:
+    """回放模式的資料狀態：回放日、資料範圍、可推進天數。"""
+    if error or not st:
+        return (f"⚠️ 回放資料尚未就緒：{error}\n\n請先在終端機下載：\n"
+                "```\npython -m mcp_servers.twstock_data.replay download\n```")
+    return (f"⏪ 回放日：**{st['replay_date']}（週{st['weekday']}）**，"
+            f"資料範圍 {st['first_date']} ～ {st['last_date']}，還可往後推進 {st['days_remaining']} 個交易日\n\n"
+            f"可回放的股票：{'、'.join(st['symbols'])}")
+
+
+def welcome_md(mode: str, model: str, require_confirmation: bool, status: dict | None,
+               replay_md: str | None = None) -> str:
     return "\n".join([
         "# 台股模擬操盤系統",
         "多重 Agent 協作：技術分析、新聞情緒、風控（有否決權）、交易執行。"
@@ -56,6 +67,7 @@ def welcome_md(mode: str, model: str, require_confirmation: bool, status: dict |
         f"- 下單前人工確認：{'開啟' if require_confirmation else '關閉（自動模式）'}",
         "",
         market_status_md(status, mode),
+        *(["", replay_md] if replay_md else []),
         "",
         "可以直接問我（例如「2330 技術面如何？」「幫我看 2884 要不要買」），"
         "或按下方按鈕手動觸發分析、查看持倉。",

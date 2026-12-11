@@ -56,7 +56,7 @@ class FakeAgents:
             return Agent(client=Boom([]), name="t")
         return Agent(client=ScriptedChatClient([reply(self.tech)]), name="t")
 
-    def news(self):
+    def news(self, as_of=None):
         self.created.append("news")
         return Agent(client=ScriptedChatClient([reply(self.news_text)]), name="n")
 

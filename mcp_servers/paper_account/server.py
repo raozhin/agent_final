@@ -33,7 +33,7 @@ if str(_ROOT) not in sys.path:
 
 from fastmcp import FastMCP  # noqa: E402
 
-from config import ACCOUNT_PATH, settings  # noqa: E402
+from config import account_path, settings  # noqa: E402
 from mcp_servers.paper_account.account import (  # noqa: E402
     AccountRules,
     OrderRejected,
@@ -59,6 +59,8 @@ from mcp_servers.twstock_data.realtime import (  # noqa: E402
     normalize_symbol,
 )
 from tools.risk_rules import RiskRules, evaluate_order, position_alerts, suggest_order_shares  # noqa: E402
+from mcp_servers.twstock_data.replay import ReplayQuoteClient, replay_market_status  # noqa: E402
+from mcp_servers.twstock_data.replay import default_data as default_replay_data  # noqa: E402
 
 logger = logging.getLogger("paper_account")
 
@@ -106,6 +108,28 @@ class LivePriceProvider:
         return False, status["message"]
 
 
+class ReplayPriceProvider:
+    """回放模式：以回放日的收盤價成交；回放日一律視為可交易（模擬收盤時點）。"""
+
+    mode = "replay"
+
+    def __init__(self, data):
+        self.data = data
+        self.client = ReplayQuoteClient(data)
+
+    async def get_quotes(self, codes: list[str]) -> dict[str, Quote]:
+        raw = await self.client.get_quotes(codes)
+        return {code: Quote(q["price"], q["price_source"], q.get("name"), q.get("quote_time"))
+                for code, q in raw.items() if q.get("price")}
+
+    async def can_trade(self) -> tuple[bool, str]:
+        status = replay_market_status(self.data)
+        return status["ok"], status["message"]
+
+    def replay_date(self):
+        return self.data.current_date()
+
+
 # ---------------------------------------------------------------------------
 # 業務邏輯
 # ---------------------------------------------------------------------------
@@ -127,10 +151,19 @@ class PaperAccountService:
 
     @classmethod
     def default(cls) -> "PaperAccountService":
-        client = RealtimeQuoteClient(fetch_json, limiter=SharedRateLimiter(SHARED_LIMITER_PATH))
+        """依設定的模式建立：live 用即時報價；replay 用回放資料、回放日期與獨立的帳戶檔。"""
+        if settings.mode == "replay":
+            data = default_replay_data()
+            prices = ReplayPriceProvider(data)
+            now = data.now
+        else:
+            client = RealtimeQuoteClient(fetch_json, limiter=SharedRateLimiter(SHARED_LIMITER_PATH))
+            prices = LivePriceProvider(client, HolidayCalendar(fetch_json), settings.allow_after_hours_orders)
+            now = now_tpe
         return cls(
-            store=AccountStore(ACCOUNT_PATH, settings.initial_cash_twd),
-            prices=LivePriceProvider(client, HolidayCalendar(fetch_json), settings.allow_after_hours_orders),
+            now=now,
+            store=AccountStore(account_path(), settings.initial_cash_twd),
+            prices=prices,
             rules=AccountRules(
                 allow_odd_lot=settings.allow_odd_lot,
                 commission_discount=settings.commission_discount,

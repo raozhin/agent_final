@@ -15,7 +15,8 @@ from dotenv import load_dotenv
 # 專案根目錄與資料夾
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = BASE_DIR / "data"
-REPLAY_DIR = DATA_DIR / "replay"
+# 回放資料夾；可用 REPLAY_DATA_DIR 覆寫（整合測試用）
+REPLAY_DIR = Path(os.getenv("REPLAY_DATA_DIR") or DATA_DIR / "replay")
 SKILLS_DIR = BASE_DIR / "skills"
 USAGE_LOG_PATH = DATA_DIR / "usage_log.csv"
 
@@ -97,6 +98,7 @@ class Settings:
     max_orders_per_day: int = 10            # 每日成交筆數上限
     risk_approval_ttl_min: int = 10         # 風控核准單號有效分鐘數
     target_position_pct: float = 0.10       # 買進時的目標部位（占總資產），實際股數由程式計算
+    replay_symbols: tuple[str, ...] = ("2330", "2317", "2454", "2884", "2881", "2603", "2412", "0050")
 
     @property
     def orchestrator_deployment(self) -> str:
@@ -143,6 +145,8 @@ def load_settings() -> Settings:
         max_orders_per_day=_get_int("MAX_ORDERS_PER_DAY", 10),
         risk_approval_ttl_min=_get_int("RISK_APPROVAL_TTL_MIN", 10),
         target_position_pct=_get_float("TARGET_POSITION_PCT", 0.10),
+        replay_symbols=tuple(x.strip() for x in os.getenv(
+            "REPLAY_SYMBOLS", "2330,2317,2454,2884,2881,2603,2412,0050").split(",") if x.strip()),
     )
 
 
@@ -159,3 +163,11 @@ def set_mode(mode: str) -> None:
         raise ValueError(f"mode 只能是 {VALID_MODES}")
     settings.mode = mode
     os.environ["MODE"] = mode
+
+
+def account_path(mode: str | None = None) -> Path:
+    """模擬帳戶檔：回放模式用獨立的帳戶檔（檔名加 _replay），不和即時模式的交易混在一起。"""
+    mode = mode or settings.mode
+    if mode == "replay":
+        return ACCOUNT_PATH.with_name(f"{ACCOUNT_PATH.stem}_replay{ACCOUNT_PATH.suffix}")
+    return ACCOUNT_PATH
