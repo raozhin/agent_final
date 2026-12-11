@@ -66,7 +66,7 @@ def parse_verdict(text: str) -> Verdict:
     return Verdict(m.group(1) if m else "無法判斷", c.group(1) if c else None)
 
 
-def create_technical_agent(client=None, tools=None) -> Agent:
+def create_technical_agent(client=None, tools=None, skills: bool = True) -> Agent:
     """建立技術分析 Agent。
 
     client / tools 預設為設定檔指定的模型與台股資料 MCP；測試時可傳入假的 client 與工具。
@@ -80,7 +80,14 @@ def create_technical_agent(client=None, tools=None) -> Agent:
 
         # 技術分析只需要唯讀行情工具
         tools = [twstock_data_tool(["get_indicators", "get_quote", "get_kline", "market_status"])]
-    return Agent(client=client, instructions=INSTRUCTIONS, name=NAME, description=DESCRIPTION, tools=tools)
+    instructions, providers = INSTRUCTIONS, None
+    if skills:  # Agent Skills：技術分析解讀方法
+        from agents.skills import TECHNICAL, load_instruction, skills_provider
+
+        instructions += load_instruction(TECHNICAL)
+        providers = [skills_provider(TECHNICAL)]
+    return Agent(client=client, instructions=instructions, name=NAME, description=DESCRIPTION, tools=tools,
+                 context_providers=providers)
 
 
 def build_prompt(symbol: str, question: str | None = None) -> str:

@@ -75,7 +75,7 @@ def web_search_tool(client):
     )
 
 
-def create_news_agent(client=None, tools=None) -> Agent:
+def create_news_agent(client=None, tools=None, skills: bool = True) -> Agent:
     if client is None:
         from agents.llm import create_chat_client
 
@@ -86,7 +86,15 @@ def create_news_agent(client=None, tools=None) -> Agent:
     instructions = INSTRUCTIONS
     if not tools:
         instructions += "\n\n注意：目前沒有可用的網路搜尋工具，請直接回覆「新聞面結論：無法判斷」並說明無法搜尋。"
-    return Agent(client=client, instructions=instructions, name=NAME, description=DESCRIPTION, tools=tools)
+        skills = False  # 不能搜尋就不需要判讀方法，省 token
+    providers = None
+    if skills:  # Agent Skills：新聞判讀方法
+        from agents.skills import NEWS, load_instruction, skills_provider
+
+        instructions += load_instruction(NEWS)
+        providers = [skills_provider(NEWS)]
+    return Agent(client=client, instructions=instructions, name=NAME, description=DESCRIPTION, tools=tools,
+                 context_providers=providers)
 
 
 def build_prompt(symbol: str, name: str | None = None) -> str:

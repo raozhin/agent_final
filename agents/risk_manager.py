@@ -82,7 +82,7 @@ def parse_risk_decision(text: str) -> RiskDecision:
     )
 
 
-def create_risk_agent(client=None, tools=None) -> Agent:
+def create_risk_agent(client=None, tools=None, skills: bool = True) -> Agent:
     if client is None:
         from agents.llm import create_chat_client
 
@@ -91,7 +91,14 @@ def create_risk_agent(client=None, tools=None) -> Agent:
         from agents.mcp_tools import paper_account_tool
 
         tools = [paper_account_tool(RISK_TOOLS)]
-    return Agent(client=client, instructions=INSTRUCTIONS, name=NAME, description=DESCRIPTION, tools=tools)
+    instructions, providers = INSTRUCTIONS, None
+    if skills:  # Agent Skills：交易策略規則（第 3 節為質性否決標準）
+        from agents.skills import STRATEGY, load_instruction, skills_provider
+
+        instructions += load_instruction(STRATEGY)
+        providers = [skills_provider(STRATEGY)]
+    return Agent(client=client, instructions=instructions, name=NAME, description=DESCRIPTION, tools=tools,
+                 context_providers=providers)
 
 
 def build_prompt(symbol: str, side: str, shares: int, technical: str, news: str) -> str:

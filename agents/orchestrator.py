@@ -40,12 +40,8 @@ DECISION_INSTRUCTIONS = """
 這是模擬交易，重點是可解釋、保守的決策，不是追求報酬。
 
 ## 決策原則
-- 技術面「偏多」且新聞面「正面」或「中性」或「無重大消息」→ 可以 buy
-- 技術面「偏空」或新聞面「負面」→ 不要 buy；若已持有該股，可考慮 sell
-- 兩者矛盾、資訊不足或「無法判斷」→ hold
-- 已持有該股且技術面仍偏多 → hold（不追加）
-- 沒有持股時不能 sell
-- 信心「低」時一律 hold
+- 依 trading-strategy 技能的決策矩陣（未持有／已持有兩張表）決定 buy / sell / hold。
+- 無論技能內容為何：沒有持股時不能 sell；資訊不足或「無法判斷」時 hold。
 
 ## 規則
 - 你不決定股數與價格（由程式依風控規則計算），也不要自行計算任何數字。
@@ -67,13 +63,19 @@ def build_decision_prompt(symbol: str, name: str | None, position_note: str | No
     return "\n".join(parts)
 
 
-def create_decision_agent(client=None) -> Agent:
+def create_decision_agent(client=None, skills: bool = True) -> Agent:
     if client is None:
         from agents.llm import create_chat_client
 
         client = create_chat_client("orchestrator")  # 協調者可在 config 換成較強模型
-    return Agent(client=client, instructions=DECISION_INSTRUCTIONS, name="Orchestrator",
-                 description="綜合技術面與新聞面做出交易決策")
+    instructions, providers = DECISION_INSTRUCTIONS, None
+    if skills:  # Agent Skills：交易策略規則
+        from agents.skills import STRATEGY, load_instruction, skills_provider
+
+        instructions += load_instruction(STRATEGY)
+        providers = [skills_provider(STRATEGY)]
+    return Agent(client=client, instructions=instructions, name="Orchestrator",
+                 description="綜合技術面與新聞面做出交易決策", context_providers=providers)
 
 
 # ---------------------------------------------------------------------------
@@ -157,11 +159,14 @@ class ChatOrchestrator:
             from agents.llm import create_chat_client
 
             client = create_chat_client("orchestrator")
+        from agents.skills import STRATEGY, skills_provider
+
         self.agent = Agent(
             client=client,
-            instructions=CHAT_INSTRUCTIONS,
+            instructions=CHAT_INSTRUCTIONS + "\n- 使用者詢問交易策略或規則時，先用 load_skill 載入 trading-strategy 技能再回答。",
             name="Orchestrator",
             tools=[tech_tool, news_tool, get_account_overview, check_positions, run_trading_workflow],
+            context_providers=[skills_provider(STRATEGY)],
         )
         self.session = self.agent.create_session()  # 多輪對話：保存上下文
 
