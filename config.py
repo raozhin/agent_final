@@ -96,6 +96,7 @@ class Settings:
     take_profit_pct: float = 15.0           # 停利：獲利達此百分比
     max_orders_per_day: int = 10            # 每日成交筆數上限
     risk_approval_ttl_min: int = 10         # 風控核准單號有效分鐘數
+    target_position_pct: float = 0.10       # 買進時的目標部位（占總資產），實際股數由程式計算
 
     @property
     def orchestrator_deployment(self) -> str:
@@ -141,6 +142,7 @@ def load_settings() -> Settings:
         take_profit_pct=_get_float("TAKE_PROFIT_PCT", 15.0),
         max_orders_per_day=_get_int("MAX_ORDERS_PER_DAY", 10),
         risk_approval_ttl_min=_get_int("RISK_APPROVAL_TTL_MIN", 10),
+        target_position_pct=_get_float("TARGET_POSITION_PCT", 0.10),
     )
 
 

@@ -58,6 +58,59 @@ def position_alerts(summary: dict, rules: RiskRules) -> list[dict]:
     return alerts
 
 
+def suggest_order_shares(
+    summary: dict,
+    symbol: str,
+    side: str,
+    price: float,
+    rules: RiskRules,
+    target_position_pct: float = 0.10,
+) -> dict:
+    """建議下單股數（核心規則 1：部位大小由程式計算，不由 LLM 決定）。
+
+    - 買進：目標是讓該股市值達到總資產的 target_position_pct，
+      但不超過風控上限（單一個股、總持股比例、現金）；
+      若目標不足一張、而風控上限允許，則買一張
+    - 賣出：賣出全部持股
+    回傳 {"shares", "reason"}；shares 為 0 表示不建議下單。
+    """
+    if price <= 0:
+        raise ValueError("price 必須大於 0")
+    pos = _find_position(summary, symbol)
+    held = pos["shares"] if pos else 0
+    lot = rules.lot_size
+
+    if side == "sell":
+        if held == 0:
+            return {"shares": 0, "reason": f"未持有 {symbol}，無法賣出"}
+        return {"shares": held, "reason": f"賣出全部持股 {held} 股"}
+    if side != "buy":
+        raise ValueError("side 必須是 buy 或 sell")
+
+    equity = summary["equity"]
+    by_position = tm.position_size(
+        equity, summary["cash"], price, rules.max_position_pct, held, lot, rules.commission_discount
+    )
+    exposure_room = equity * rules.max_total_exposure_pct - summary["market_value"]
+    max_allowed = min(by_position, max(0, int(exposure_room // (price * lot)) * lot))
+
+    target_value = equity * target_position_pct - held * price
+    target = max(0, int(target_value // (price * lot)) * lot)
+    if target == 0 and max_allowed >= lot and held == 0:
+        target = lot
+    shares = min(target, max_allowed)
+    if shares == 0:
+        reason = (
+            f"風控上限內無法再買（一張 {price * lot:,.0f} 元；單一個股上限 {rules.max_position_pct * 100:.0f}% "
+            f"約 {equity * rules.max_position_pct:,.0f} 元）" if max_allowed == 0
+            else f"已達目標部位 {target_position_pct * 100:.0f}%"
+        )
+    else:
+        reason = (f"目標部位為總資產 {target_position_pct * 100:.0f}%（約 {equity * target_position_pct:,.0f} 元），"
+                  f"風控上限最多 {max_allowed} 股，建議 {shares} 股")
+    return {"shares": shares, "reason": reason, "max_allowed": max_allowed}
+
+
 def evaluate_order(
     summary: dict,
     symbol: str,

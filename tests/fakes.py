@@ -33,9 +33,13 @@ def reply(text: str) -> ChatResponse:
 
 
 class ScriptedChatClient(FunctionInvocationLayer, BaseChatClient):
-    """依序回傳劇本中的 ChatResponse；requests 記錄每次收到的訊息，方便檢查。"""
+    """依序回傳劇本中的 ChatResponse；requests 記錄每次收到的訊息，方便檢查。
 
-    def __init__(self, script: list[ChatResponse], **kwargs):
+    劇本中的某一步也可以是函數 f(messages) -> ChatResponse，在執行當下才產生回覆
+    （例如要引用程式剛發出的核准單號）。
+    """
+
+    def __init__(self, script: list, **kwargs):
         super().__init__(**kwargs)
         self.script = list(script)
         self.requests: list[list[Message]] = []
@@ -45,6 +49,8 @@ class ScriptedChatClient(FunctionInvocationLayer, BaseChatClient):
         if not self.script:
             raise AssertionError("假 LLM 的劇本已經用完，Agent 呼叫次數超出預期")
         step = self.script.pop(0)
+        if callable(step):
+            step = step(messages)
         if stream:
             async def _gen():
                 for m in step.messages:

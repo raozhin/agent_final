@@ -57,6 +57,7 @@ class AccountRules:
     commission_discount: float = 1.0
     mode: str = "live"
     approval_ttl_minutes: int = 10
+    target_position_pct: float = 0.10
     risk: RiskRules = RiskRules()
 
 

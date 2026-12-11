@@ -58,7 +58,7 @@ from mcp_servers.twstock_data.realtime import (  # noqa: E402
     SharedRateLimiter,
     normalize_symbol,
 )
-from tools.risk_rules import RiskRules, evaluate_order, position_alerts  # noqa: E402
+from tools.risk_rules import RiskRules, evaluate_order, position_alerts, suggest_order_shares  # noqa: E402
 
 logger = logging.getLogger("paper_account")
 
@@ -135,6 +135,7 @@ class PaperAccountService:
                 allow_odd_lot=settings.allow_odd_lot,
                 commission_discount=settings.commission_discount,
                 approval_ttl_minutes=settings.risk_approval_ttl_min,
+                target_position_pct=settings.target_position_pct,
                 risk=RiskRules(
                     max_position_pct=settings.max_position_pct,
                     max_total_exposure_pct=settings.max_total_exposure_pct,
@@ -242,6 +243,36 @@ class PaperAccountService:
         if warning:
             result["warning"] = warning
         return result
+
+    async def lookup_name(self, symbol: str) -> str | None:
+        """查股票名稱（報價有快取）；查不到回傳 None，不影響流程。"""
+        try:
+            code = normalize_symbol(symbol)
+        except ValueError:
+            return None
+        quotes, _ = await self._quotes_for([code])
+        q = quotes.get(code)
+        return q.name if q else None
+
+    async def suggest_order_size(self, symbol: str, side: str) -> dict:
+        """建議下單股數（由程式計算）；給協調流程使用，不開放給 LLM 自行決定股數。"""
+        try:
+            code = normalize_symbol(symbol)
+            state = self.store.load()
+        except (ValueError, AccountStoreError) as exc:
+            return {"ok": False, "error": str(exc)}
+        quotes, warning = await self._quotes_for(sorted({code, *state["positions"]}))
+        quote = quotes.get(code)
+        if quote is None:
+            return {"ok": False, "error": warning or f"查無 {code} 的報價", "suggestion": REPLAY_SUGGESTION}
+        summary = account_summary(state, quotes, self.rules.commission_discount)
+        try:
+            size = suggest_order_shares(summary, code, side, quote.price, self.rules.risk,
+                                        self.rules.target_position_pct)
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        return {"ok": True, "symbol": code, "name": quote.name, "side": side, "price": quote.price,
+                "price_source": quote.price_source, **size}
 
     # ---------------- 下單 ----------------
 
