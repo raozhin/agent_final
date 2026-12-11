@@ -17,6 +17,8 @@ from dataclasses import dataclass
 
 from agent_framework import Agent
 
+from agents.usage import usage_middleware
+
 NAME = "NewsSentimentAnalyst"
 DESCRIPTION = "台股新聞情緒分析：搜尋個股近期新聞並判斷正面／負面／中性"
 
@@ -82,7 +84,14 @@ def replay_note(as_of) -> str:
             "若找不到該期間的新聞，結論寫「無重大消息」。")
 
 
-def create_news_agent(client=None, tools=None, skills: bool = True, as_of=None) -> Agent:
+def _max_searches() -> int:
+    from config import settings
+
+    return settings.max_web_searches
+
+
+def create_news_agent(client=None, tools=None, skills: bool = True, as_of=None,
+                      max_searches: int | None = None) -> Agent:
     if client is None:
         from agents.llm import create_chat_client
 
@@ -102,8 +111,11 @@ def create_news_agent(client=None, tools=None, skills: bool = True, as_of=None) 
 
         instructions += load_instruction(NEWS)
         providers = [skills_provider(NEWS)]
+    # 搜尋次數上限由 API 強制（max_tool_calls 只計內建工具，例如網路搜尋），不只靠提示詞
+    options = {"max_tool_calls": max_searches if max_searches is not None else _max_searches()} if tools else None
     return Agent(client=client, instructions=instructions, name=NAME, description=DESCRIPTION, tools=tools,
-                 context_providers=providers)
+                 context_providers=providers, middleware=usage_middleware(NAME),  # 用量紀錄與預算檢查
+                 default_options=options)
 
 
 def build_prompt(symbol: str, name: str | None = None, as_of=None) -> str:

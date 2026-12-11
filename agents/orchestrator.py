@@ -22,6 +22,8 @@ from typing import Literal
 from agent_framework import Agent
 from pydantic import BaseModel, Field
 
+from agents.usage import usage_middleware
+
 # ---------------------------------------------------------------------------
 # 1. 交易決策（結構化輸出）
 # ---------------------------------------------------------------------------
@@ -75,7 +77,8 @@ def create_decision_agent(client=None, skills: bool = True) -> Agent:
         instructions += load_instruction(STRATEGY)
         providers = [skills_provider(STRATEGY)]
     return Agent(client=client, instructions=instructions, name="Orchestrator",
-                 description="綜合技術面與新聞面做出交易決策", context_providers=providers)
+                 description="綜合技術面與新聞面做出交易決策", context_providers=providers,
+                 middleware=usage_middleware("Orchestrator"))
 
 
 # ---------------------------------------------------------------------------
@@ -167,6 +170,7 @@ class ChatOrchestrator:
             name="Orchestrator",
             tools=[tech_tool, news_tool, get_account_overview, check_positions, run_trading_workflow],
             context_providers=[skills_provider(STRATEGY)],
+            middleware=usage_middleware("OrchestratorChat"),
         )
         self.session = self.agent.create_session()  # 多輪對話：保存上下文
 

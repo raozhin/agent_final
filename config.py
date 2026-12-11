@@ -80,6 +80,9 @@ class Settings:
     budget_limit_usd: float = 90.0
     price_input_per_1m: float = 0.25
     price_output_per_1m: float = 2.00
+    price_cached_input_per_1m: float = 0.025
+    price_web_search_per_1k: float = 10.0   # 網路搜尋工具每 1000 次呼叫（請以 Azure 實際牌價為準）
+    max_web_searches: int = 2               # 新聞 Agent 每次最多搜尋次數（由 API 強制，不只靠提示詞）
     max_agent_rounds: int = 8
     auto_analysis_interval_min: int = 0
 
@@ -131,6 +134,9 @@ def load_settings() -> Settings:
         budget_limit_usd=_get_float("BUDGET_LIMIT_USD", 90.0),
         price_input_per_1m=_get_float("PRICE_INPUT_PER_1M", 0.25),
         price_output_per_1m=_get_float("PRICE_OUTPUT_PER_1M", 2.00),
+        price_cached_input_per_1m=_get_float("PRICE_CACHED_INPUT_PER_1M", 0.025),
+        price_web_search_per_1k=_get_float("PRICE_WEB_SEARCH_PER_1K", 10.0),
+        max_web_searches=_get_int("MAX_WEB_SEARCHES", 2),
         max_agent_rounds=_get_int("MAX_AGENT_ROUNDS", 8),
         auto_analysis_interval_min=_get_int("AUTO_ANALYSIS_INTERVAL_MIN", 0),
         require_order_confirmation=_get_bool("REQUIRE_ORDER_CONFIRMATION", True),

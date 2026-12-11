@@ -31,6 +31,7 @@ from agent_framework import Agent, AgentResponse
 
 from agents import news_sentiment, risk_manager, technical_analyst, trade_executor
 from agents.orchestrator import TradeDecision, build_decision_prompt, create_decision_agent
+from agents.usage import BudgetExceededError, budget_message, get_ledger
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +57,7 @@ OUTCOME_LABELS = {
     "rejected": "下單被拒",
     "not_executed": "未下單",
     "error": "流程錯誤",
+    "budget": "預算已用完（未分析）",
 }
 
 
@@ -88,10 +90,19 @@ class WorkflowReport:
     def total_tokens(self) -> int:
         return sum(int(u.get("total_token_count") or 0) for u in self.usage.values())
 
+    def cost_usd(self) -> float:
+        """本次流程的估算花費（依 config 的價格）。"""
+        from agents.usage import get_ledger
+        from tools.cost import estimate_cost, usage_from_details
+
+        prices = get_ledger().prices
+        return round(sum(estimate_cost(usage_from_details(u), prices) for u in self.usage.values()), 6)
+
     def to_dict(self) -> dict:
         d = asdict(self)
         d["outcome_label"] = self.outcome_label
         d["total_tokens"] = self.total_tokens()
+        d["cost_usd"] = self.cost_usd()
         return d
 
     def summary_markdown(self) -> str:
@@ -117,7 +128,7 @@ class WorkflowReport:
             lines.append(f"- 人工確認：{'同意' if self.confirmed else '取消'}")
         if self.execution_status:
             lines.append(f"- 執行結果：{self.execution_status}")
-        lines.append(f"- 本次 token 用量：{self.total_tokens():,}")
+        lines.append(f"- 本次 token 用量：{self.total_tokens():,}（估算約 ${self.cost_usd():.4f}，不含網路搜尋費）")
         return "\n".join(lines)
 
 
@@ -217,6 +228,10 @@ class TradingWorkflow:
                 if update.text:
                     await emit("agent_text", name, {"text": update.text})
             final = await stream.get_final_response()
+        except BudgetExceededError as exc:
+            report.guardrail_notes.append(str(exc))
+            await emit("agent_error", name, {"error": str(exc)})
+            return None
         except Exception as exc:
             logger.exception("%s 執行失敗", name)
             await emit("agent_error", name, {"error": f"{type(exc).__name__}: {exc}"})
@@ -243,6 +258,13 @@ class TradingWorkflow:
 
         report = WorkflowReport(symbol=normalize_symbol(symbol))
         code = report.symbol
+
+        # 預算已用完：不啟動任何 Agent
+        ledger = get_ledger()
+        if ledger.exceeded():
+            report.guardrail_notes.append(budget_message(ledger))
+            report.outcome = "budget"
+            return report
 
         # ---- 0. 持股巡檢（停損紀律由程式強制） ----
         await emit("stage", "持股巡檢", {})
@@ -312,6 +334,10 @@ class TradingWorkflow:
             report.usage[name] = dict(result.usage_details or {})
             decision = result.value if isinstance(result.value, TradeDecision) else \
                 TradeDecision.model_validate_json(result.text)
+        except BudgetExceededError as exc:
+            report.guardrail_notes.append(str(exc))
+            await emit("agent_error", name, {"error": str(exc)})
+            return None
         except Exception as exc:
             logger.exception("協調者決策失敗")
             await emit("agent_error", name, {"error": f"{type(exc).__name__}: {exc}"})

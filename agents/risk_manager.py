@@ -18,6 +18,8 @@ from dataclasses import dataclass
 
 from agent_framework import Agent
 
+from agents.usage import usage_middleware
+
 NAME = "RiskManager"
 DESCRIPTION = "風控審核：檢查部位上限、現金、停損規則，決定核准或否決交易"
 
@@ -98,7 +100,7 @@ def create_risk_agent(client=None, tools=None, skills: bool = True) -> Agent:
         instructions += load_instruction(STRATEGY)
         providers = [skills_provider(STRATEGY)]
     return Agent(client=client, instructions=instructions, name=NAME, description=DESCRIPTION, tools=tools,
-                 context_providers=providers)
+                 context_providers=providers, middleware=usage_middleware(NAME))  # 用量紀錄與預算檢查
 
 
 def build_prompt(symbol: str, side: str, shares: int, technical: str, news: str) -> str:

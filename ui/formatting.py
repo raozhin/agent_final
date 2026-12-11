@@ -155,3 +155,31 @@ def positions_risk_md(result: dict) -> str:
     if result.get("warning"):
         lines.append(f"\n⚠️ {result['warning']}")
     return "\n".join(lines)
+
+
+def budget_md(summary: dict) -> str:
+    """預算使用狀況（一行）。"""
+    pct = summary["used_pct"]
+    icon = "🔴" if summary["exceeded"] else "🟠" if pct >= 80 else "🟢"
+    return (f"{icon} 模型預算：已用 ${summary['total_cost_usd']:.2f} / ${summary['budget_limit_usd']:.2f}"
+            f"（{pct:.1f}%）")
+
+
+def cost_footer(delta_usd: float, summary: dict) -> str:
+    """每次回覆後附上的花費提示。"""
+    text = f"💲 本次約 ${delta_usd:.4f}｜{budget_md(summary)[2:]}"
+    if not summary["exceeded"] and summary["used_pct"] >= 80:
+        text += "　⚠️ 已超過預算 80%"
+    return text
+
+
+def usage_detail_md(summary: dict) -> str:
+    """用量明細：各 Agent 的呼叫次數、token 與估算花費。"""
+    lines = ["### 模型用量明細", budget_md(summary), "",
+             f"共 {summary['calls']:,} 次模型呼叫、{summary['tokens']:,} tokens（紀錄檔：data/usage_log.csv）", ""]
+    if summary["by_agent"]:
+        lines += ["| Agent | 呼叫次數 | tokens | 估算花費 |", "|---|---:|---:|---:|"]
+        for name, a in sorted(summary["by_agent"].items(), key=lambda kv: -kv[1]["cost_usd"]):
+            lines.append(f"| {name} | {a['calls']:,} | {a['tokens']:,} | ${a['cost_usd']:.4f} |")
+    lines.append("\n估算依 .env 的 PRICE_* 設定（含網路搜尋次數）；實際帳單以 Azure 入口網站為準。")
+    return "\n".join(lines)

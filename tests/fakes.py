@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from agent_framework import (
     BaseChatClient,
+    ChatMiddlewareLayer,
     ChatResponse,
     ChatResponseUpdate,
     Content,
@@ -32,7 +33,7 @@ def reply(text: str) -> ChatResponse:
     )
 
 
-class ScriptedChatClient(FunctionInvocationLayer, BaseChatClient):
+class ScriptedChatClient(FunctionInvocationLayer, ChatMiddlewareLayer, BaseChatClient):
     """依序回傳劇本中的 ChatResponse；requests 記錄每次收到的訊息，方便檢查。
 
     劇本中的某一步也可以是函數 f(messages) -> ChatResponse，在執行當下才產生回覆

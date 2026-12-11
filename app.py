@@ -33,10 +33,14 @@ from ui.formatting import (  # noqa: E402
     account_panel_md,
     market_status_md,
     orders_md,
+    budget_md,
+    cost_footer,
     positions_risk_md,
     replay_status_md,
+    usage_detail_md,
     welcome_md,
 )
+from agents.usage import BudgetExceededError, budget_message, get_ledger  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +60,7 @@ def main_actions() -> list[cl.Action]:
         cl.Action(name="run_analysis", payload={}, label="🔎 手動分析一檔股票"),
         cl.Action(name="show_account", payload={}, label="📊 持倉與損益"),
         cl.Action(name="check_positions", payload={}, label="🩺 巡檢持股"),
+        cl.Action(name="show_usage", payload={}, label="💲 用量明細"),
     ]
     if config.settings.mode == "replay":
         actions += [
@@ -154,7 +159,8 @@ async def _refresh_panel() -> None:
         return
     acct = await account.get_account()
     history = await account.get_order_history(limit=10)
-    content = account_panel_md(acct) + "\n\n" + orders_md(history.get("orders") or [])
+    content = (account_panel_md(acct) + "\n\n" + orders_md(history.get("orders") or [])
+               + "\n\n### 模型預算\n" + budget_md(get_ledger().summary()))
     title = "持倉與損益"
     if config.settings.mode == "replay":
         replay_date = getattr(account.prices, "replay_date", None)
@@ -199,7 +205,7 @@ async def on_chat_start():
     status = await _market_status()
     await cl.Message(
         content=welcome_md(s.mode, describe_model("orchestrator"), s.require_order_confirmation, status,
-                           _replay_md()),
+                           _replay_md()) + "\n\n" + budget_md(get_ledger().summary()),
         actions=main_actions(),
     ).send()
     await _refresh_panel()
@@ -246,6 +252,12 @@ async def on_message(message: cl.Message):
         await cl.ErrorMessage(content="系統尚未就緒，請檢查模型設定後重新整理頁面。").send()
         return
 
+    ledger = get_ledger()
+    if ledger.exceeded():
+        await cl.ErrorMessage(content=budget_message(ledger)).send()
+        return
+    cost_before = ledger.total_cost()
+
     reply = cl.Message(content="")
     tool_steps: dict[str, cl.Step] = {}
     called: set[str] = set()
@@ -266,11 +278,15 @@ async def on_message(message: cl.Message):
             if update.text:
                 await reply.stream_token(update.text)
         await stream.get_final_response()
+    except BudgetExceededError as exc:
+        await cl.ErrorMessage(content=str(exc)).send()
+        return
     except Exception as exc:
         logger.exception("對話失敗")
         await cl.ErrorMessage(content=f"處理失敗：{type(exc).__name__}: {exc}\n"
                                       "若是即時報價問題，可在設定切換為 replay 模式。").send()
         return
+    await reply.stream_token("\n\n---\n" + cost_footer(ledger.total_cost() - cost_before, ledger.summary()))
     await reply.send()
     if called & {"run_trading_workflow", "get_account_overview", "check_positions"}:
         await _refresh_panel()
@@ -287,6 +303,10 @@ async def on_run_analysis(action: cl.Action):
     if workflow is None:
         await cl.ErrorMessage(content="系統尚未就緒。").send()
         return
+    ledger = get_ledger()
+    if ledger.exceeded():
+        await cl.ErrorMessage(content=budget_message(ledger)).send()
+        return
     async with ui_task():
         res = await cl.AskUserMessage(content="請輸入要分析的股票代號（例如 2330）：", timeout=120).send()
         symbol = (res or {}).get("output", "").strip()
@@ -298,7 +318,8 @@ async def on_run_analysis(action: cl.Action):
         except ValueError as exc:   # 代號格式錯誤
             await cl.ErrorMessage(content=f"無法分析：{exc}").send()
             return
-        await cl.Message(content=report.summary_markdown(), actions=main_actions()).send()
+        await cl.Message(content=report.summary_markdown() + "\n\n---\n" + budget_md(ledger.summary()),
+                         actions=main_actions()).send()
         await _refresh_panel()
 
 
@@ -364,3 +385,8 @@ async def on_replay_set_date(action: cl.Action):
             await cl.ErrorMessage(content=f"無法設定回放日：{exc}").send()
             return
         await _after_replay_move(new_date)
+
+
+@cl.action_callback("show_usage")
+async def on_show_usage(action: cl.Action):
+    await cl.Message(content=usage_detail_md(get_ledger().summary())).send()

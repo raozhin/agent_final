@@ -17,6 +17,8 @@ from dataclasses import dataclass
 
 from agent_framework import Agent
 
+from agents.usage import usage_middleware
+
 NAME = "TechnicalAnalyst"
 DESCRIPTION = "台股技術分析：讀取均線、RSI、KD、MACD、布林通道等指標並解讀技術面多空"
 
@@ -87,7 +89,7 @@ def create_technical_agent(client=None, tools=None, skills: bool = True) -> Agen
         instructions += load_instruction(TECHNICAL)
         providers = [skills_provider(TECHNICAL)]
     return Agent(client=client, instructions=instructions, name=NAME, description=DESCRIPTION, tools=tools,
-                 context_providers=providers)
+                 context_providers=providers, middleware=usage_middleware(NAME))  # 用量紀錄與預算檢查
 
 
 def build_prompt(symbol: str, question: str | None = None) -> str:

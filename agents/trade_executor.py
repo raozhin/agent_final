@@ -17,6 +17,8 @@ from dataclasses import dataclass
 
 from agent_framework import Agent
 
+from agents.usage import usage_middleware
+
 NAME = "TradeExecutor"
 DESCRIPTION = "交易執行：憑風控核准單號於模擬帳戶下單，並記錄技術面、新聞面理由"
 
@@ -72,7 +74,8 @@ def create_executor_agent(client=None, tools=None) -> Agent:
         from agents.mcp_tools import paper_account_tool
 
         tools = [paper_account_tool(EXECUTOR_TOOLS)]
-    return Agent(client=client, instructions=INSTRUCTIONS, name=NAME, description=DESCRIPTION, tools=tools)
+    return Agent(client=client, instructions=INSTRUCTIONS, name=NAME, description=DESCRIPTION, tools=tools,
+                 middleware=usage_middleware(NAME))  # 用量紀錄與預算檢查
 
 
 def build_prompt(symbol: str, side: str, shares: int, approval_id: str, technical: str, news: str) -> str:
