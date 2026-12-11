@@ -7,11 +7,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
+from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
 
+from mcp_servers.filelock import exclusive_lock
 from mcp_servers.twstock_data.market_hours import now_tpe
 
 SCHEMA_VERSION = 1
@@ -35,6 +38,8 @@ def new_state(initial_cash: float, now: datetime | None = None) -> dict:
         "positions": {},
         # orders：所有委託紀錄（成交與被拒絕的都記），每筆都附理由
         "orders": [],
+        # risk_approvals：風控檢查全部通過時發出的核准單號（下單時必須出示）
+        "risk_approvals": [],
     }
 
 
@@ -56,7 +61,23 @@ class AccountStore:
             ) from exc
         if not isinstance(state, dict) or state.get("version") != SCHEMA_VERSION:
             raise AccountStoreError(f"帳戶檔 {self.path} 版本不符，請備份後刪除重建。")
+        state.setdefault("risk_approvals", [])  # 相容步驟 4 建立的舊帳戶檔
         return state
+
+    @asynccontextmanager
+    async def locked(self):
+        """跨 process 獨佔帳戶檔：async with store.locked(): load → 修改 → save。
+
+        每個 Agent 的 MCP 工具會各自啟動一個 Server process，
+        不加鎖的話兩個 process 同時「讀取→修改→寫回」會互相覆蓋。
+        """
+        lock_path = self.path.with_name(self.path.name + ".lock")
+        cm = exclusive_lock(lock_path)
+        await asyncio.to_thread(cm.__enter__)   # 等鎖可能需要時間，放到執行緒避免卡住事件迴圈
+        try:
+            yield
+        finally:
+            cm.__exit__(None, None, None)
 
     def save(self, state: dict) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)

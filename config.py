@@ -89,6 +89,14 @@ class Settings:
     allow_after_hours_orders: bool = False  # 非交易時段是否允許即時模式模擬下單（開發測試用）
     commission_discount: float = 1.0        # 手續費折扣，例如 6 折填 0.6
 
+    # ===== 風控規則（由 tools/risk_rules.py 以程式檢查）=====
+    max_position_pct: float = 0.20          # 單一個股占總資產上限
+    max_total_exposure_pct: float = 0.80    # 全部持股占總資產上限
+    stop_loss_pct: float = 8.0              # 停損：虧損達此百分比
+    take_profit_pct: float = 15.0           # 停利：獲利達此百分比
+    max_orders_per_day: int = 10            # 每日成交筆數上限
+    risk_approval_ttl_min: int = 10         # 風控核准單號有效分鐘數
+
     @property
     def orchestrator_deployment(self) -> str:
         """協調者使用的部署名稱；未另外指定時沿用 mini 模型。"""
@@ -127,6 +135,12 @@ def load_settings() -> Settings:
         allow_odd_lot=_get_bool("ALLOW_ODD_LOT", False),
         allow_after_hours_orders=_get_bool("ALLOW_AFTER_HOURS_ORDERS", False),
         commission_discount=_get_float("COMMISSION_DISCOUNT", 1.0),
+        max_position_pct=_get_float("MAX_POSITION_PCT", 0.20),
+        max_total_exposure_pct=_get_float("MAX_TOTAL_EXPOSURE_PCT", 0.80),
+        stop_loss_pct=_get_float("STOP_LOSS_PCT", 8.0),
+        take_profit_pct=_get_float("TAKE_PROFIT_PCT", 15.0),
+        max_orders_per_day=_get_int("MAX_ORDERS_PER_DAY", 10),
+        risk_approval_ttl_min=_get_int("RISK_APPROVAL_TTL_MIN", 10),
     )
 
 

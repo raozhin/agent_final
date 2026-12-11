@@ -95,33 +95,16 @@ def build_prompt(symbol: str, question: str | None = None) -> str:
 # ---------------------------------------------------------------------------
 
 async def _run_cli(symbol: str, question: str | None) -> int:
+    from agents.console import stream_to_console
     from agents.llm import describe_model
     from agents.mcp_tools import twstock_data_tool
 
     data_tool = twstock_data_tool(["get_indicators", "get_quote", "get_kline", "market_status"])
     async with data_tool:
-        agent = create_technical_agent(tools=[data_tool])
         print(f"模型：{describe_model('worker')}\n", flush=True)
-        stream = agent.run(build_prompt(symbol, question), stream=True)
-        seen_calls: set[str] = set()
-        async for update in stream:
-            for content in update.contents:
-                # 串流時工具參數會分成很多小段傳來，同一個 call_id 只顯示一次工具名稱
-                if content.type == "function_call" and content.name and content.call_id not in seen_calls:
-                    seen_calls.add(content.call_id)
-                    print(f"\n[呼叫工具] {content.name}", flush=True)
-                elif content.type == "function_result":
-                    print("[工具完成]", flush=True)
-            if update.text:
-                print(update.text, end="", flush=True)
-        final = await stream.get_final_response()
-
-    text = final.text or INCOMPLETE_MESSAGE
-    if not final.text:
-        print(text)
-    v = parse_verdict(text)
-    print(f"\n\n解析結論：{v.verdict}（信心：{v.confidence or '未標示'}）")
-    print(f"token 用量：{final.usage_details}")
+        final = await stream_to_console(create_technical_agent(tools=[data_tool]), build_prompt(symbol, question))
+    v = parse_verdict(final.text or INCOMPLETE_MESSAGE)
+    print(f"解析結論：{v.verdict}（信心：{v.confidence or '未標示'}）")
     return 0
 
 

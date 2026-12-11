@@ -15,11 +15,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-import sys
 import time as _time
 from datetime import datetime
 from pathlib import Path
 from typing import Awaitable, Callable, Protocol
+
+from mcp_servers.filelock import lock_file, unlock_file
 
 from .market_hours import TPE
 
@@ -118,7 +119,7 @@ class SharedRateLimiter:
     def _reserve_slot(self) -> float:
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
         with open(self.state_path, "a+b") as f:
-            _lock_file(f)
+            lock_file(f)
             try:
                 f.seek(0)
                 raw = f.read().decode("ascii", errors="ignore").strip()
@@ -137,37 +138,7 @@ class SharedRateLimiter:
                 f.flush()
                 return slot
             finally:
-                _unlock_file(f)
-
-
-def _lock_file(f) -> None:
-    """取得檔案的獨佔鎖（會等待其他 process 釋放）。"""
-    if sys.platform == "win32":
-        import msvcrt
-
-        f.seek(0)
-        while True:
-            try:
-                msvcrt.locking(f.fileno(), msvcrt.LK_LOCK, 1)
-                return
-            except OSError:  # LK_LOCK 約 10 秒後仍拿不到會丟例外，繼續等
-                continue
-    else:
-        import fcntl
-
-        fcntl.flock(f.fileno(), fcntl.LOCK_EX)
-
-
-def _unlock_file(f) -> None:
-    if sys.platform == "win32":
-        import msvcrt
-
-        f.seek(0)
-        msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
-    else:
-        import fcntl
-
-        fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+                unlock_file(f)
 
 
 class TTLCache:
