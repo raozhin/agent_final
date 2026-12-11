@@ -1,0 +1,21 @@
+# 版本限制檔（由 requirements.txt 以 -c 引用）
+# 原因：chainlit → literalai → traceloop-sdk 需要 opentelemetry 1.45 以前的 API
+# （1.46 起移除 opentelemetry.sdk._logs.export.LogExporter），
+# 而 opentelemetry 各套件彼此版本必須一致，所以整族固定在 1.45.3 / 0.66b3。
+opentelemetry-api==1.45.3
+opentelemetry-sdk==1.45.3
+opentelemetry-proto==1.45.3
+opentelemetry-exporter-otlp-proto-common==1.45.3
+opentelemetry-exporter-otlp-proto-grpc==1.45.3
+opentelemetry-exporter-otlp-proto-http==1.45.3
+opentelemetry-semantic-conventions==0.66b3
+opentelemetry-instrumentation==0.66b3
+opentelemetry-instrumentation-logging==0.66b3
+opentelemetry-instrumentation-redis==0.66b3
+opentelemetry-instrumentation-requests==0.66b3
+opentelemetry-instrumentation-sqlalchemy==0.66b3
+opentelemetry-instrumentation-threading==0.66b3
+opentelemetry-instrumentation-urllib3==0.66b3
+opentelemetry-util-http==0.66b3
+opentelemetry-exporter-otlp-common==0.66b3
+opentelemetry-exporter-http-transport==0.66b3

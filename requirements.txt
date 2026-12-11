@@ -1,3 +1,6 @@
+# 版本限制（opentelemetry 相容性），詳見 constraints.txt
+-c constraints.txt
+
 # ===== Agent 框架（MAF）=====
 # 不裝 agent-framework 總套件（會帶入二十多個子套件，pip 解析不出來），
 # 只裝用得到的子套件；版本固定為課堂環境已驗證可共存的組合。
