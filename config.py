@@ -148,3 +148,14 @@ def load_settings() -> Settings:
 
 # 全域設定物件
 settings = load_settings()
+
+
+def set_mode(mode: str) -> None:
+    """切換 live／replay 模式（介面一鍵切換用）。
+
+    同時寫入環境變數，之後啟動的 MCP Server 子行程會繼承新的模式。
+    """
+    if mode not in VALID_MODES:
+        raise ValueError(f"mode 只能是 {VALID_MODES}")
+    settings.mode = mode
+    os.environ["MODE"] = mode

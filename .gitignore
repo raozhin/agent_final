@@ -27,3 +27,6 @@ data/replay/*
 .vscode/*
 !.vscode/settings.json
 .idea/
+
+# Claude Code 本機設定（含本機路徑）
+.claude/

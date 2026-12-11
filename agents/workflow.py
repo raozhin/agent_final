@@ -219,10 +219,14 @@ class TradingWorkflow:
     async def run(self, symbol: str, user_note: str | None = None,
                   emit: EmitFn | None = None, confirm: ConfirmFn | None = None) -> WorkflowReport:
         emit = emit or _noop_emit
+        report = None
         try:
-            return await self._run(symbol, user_note, emit, confirm)
+            report = await self._run(symbol, user_note, emit, confirm)
+            return report
         finally:
             await self.agents.close()
+            # 通知介面流程結束（關閉尚未結束的顯示區塊）
+            await emit("done", "流程結束", {"outcome": report.outcome if report else "error"})
 
     async def _run(self, symbol: str, user_note: str | None, emit: EmitFn,
                    confirm: ConfirmFn | None) -> WorkflowReport:
