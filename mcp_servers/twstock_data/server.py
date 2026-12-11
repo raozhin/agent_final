@@ -166,7 +166,9 @@ def _safe_code(symbol: str) -> str | None:
 def create_server(service: TwStockService | None = None) -> FastMCP:
     """建立 MCP Server 並註冊工具。測試時可傳入使用假用戶端的 service。"""
     svc = service or TwStockService.default()
+    # include_fastmcp_meta=False：fastmcp 2.x 預設會加 "_fastmcp" metadata，MAF 1.19 不接受此欄位名稱
     mcp = FastMCP(
+        include_fastmcp_meta=False,
         name="twstock_data",
         instructions="台股資料服務：即時報價、日 K、技術指標、交易時段、證交所盤後資料。所有數字皆由程式計算。",
     )

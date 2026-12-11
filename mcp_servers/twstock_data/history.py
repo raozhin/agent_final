@@ -21,6 +21,8 @@ from .market_hours import TPE, now_tpe, roc_to_date
 from .realtime import TTLCache, normalize_symbol
 
 logger = logging.getLogger(__name__)
+# 先試 .TW、查無再試 .TWO 是預期行為；關掉 yfinance 對「查無資料」的錯誤訊息，避免誤導
+logging.getLogger("yfinance").setLevel(logging.CRITICAL)
 
 HISTORY_CACHE_TTL = 600           # 秒
 DAILY_ALL_CACHE_TTL = 1800        # 秒

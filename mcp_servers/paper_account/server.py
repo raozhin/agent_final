@@ -240,7 +240,9 @@ class PaperAccountService:
 
 def create_server(service: PaperAccountService | None = None) -> FastMCP:
     svc = service or PaperAccountService.default()
+    # include_fastmcp_meta=False：fastmcp 2.x 預設會加 "_fastmcp" metadata，MAF 1.19 不接受此欄位名稱
     mcp = FastMCP(
+        include_fastmcp_meta=False,
         name="paper_account",
         instructions=(
             "台股模擬帳戶（paper trading，不連接真實券商）。"
