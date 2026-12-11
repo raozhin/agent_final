@@ -13,3 +13,14 @@ def isolated_usage_ledger(tmp_path):
     usage.set_ledger(ledger)
     yield ledger
     usage.set_ledger(None)
+
+
+@pytest.fixture(autouse=True)
+def isolated_news_cache(tmp_path):
+    """每個測試使用獨立的新聞快取檔。"""
+    from agents import news_cache
+
+    cache = news_cache.NewsCache(tmp_path / "news_cache.json")
+    news_cache.set_news_cache(cache)
+    yield cache
+    news_cache.set_news_cache(None)

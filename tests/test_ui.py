@@ -175,3 +175,15 @@ def test_set_mode(monkeypatch):
     assert config.settings.mode == "live" and os.environ["MODE"] == "live"
     with pytest.raises(ValueError):
         config.set_mode("real")
+
+
+def test_replay_close_is_not_marked_as_estimate():
+    from ui import formatting as f
+
+    acct = {"ok": True, "equity": 1_000_000, "cash": 838_000, "market_value": 162_000, "unrealized_pnl_net": 0,
+            "realized_pnl": 0, "total_return_pct": 0, "initial_cash": 1_000_000, "filled_orders": 1,
+            "rejected_orders": 0,
+            "positions": [{"symbol": "2412", "name": "中華電", "shares": 1000, "avg_cost": 162.2, "price": 162.0,
+                           "price_source": "replay_close", "net": -200, "net_pct": -0.1}]}
+    md = f.account_panel_md(acct)
+    assert "162.0*" not in md and "推估" not in md

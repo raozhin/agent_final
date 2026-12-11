@@ -33,6 +33,8 @@ from ui.formatting import (  # noqa: E402
     account_panel_md,
     market_status_md,
     orders_md,
+    autopilot_line,
+    autopilot_md,
     budget_md,
     cost_footer,
     positions_risk_md,
@@ -61,6 +63,7 @@ def main_actions() -> list[cl.Action]:
         cl.Action(name="show_account", payload={}, label="📊 持倉與損益"),
         cl.Action(name="check_positions", payload={}, label="🩺 巡檢持股"),
         cl.Action(name="show_usage", payload={}, label="💲 用量明細"),
+        cl.Action(name="autopilot", payload={}, label="🤖 自動模式"),
     ]
     if config.settings.mode == "replay":
         actions += [
@@ -160,7 +163,8 @@ async def _refresh_panel() -> None:
     acct = await account.get_account()
     history = await account.get_order_history(limit=10)
     content = (account_panel_md(acct) + "\n\n" + orders_md(history.get("orders") or [])
-               + "\n\n### 模型預算\n" + budget_md(get_ledger().summary()))
+               + "\n\n### 模型預算\n" + budget_md(get_ledger().summary())
+               + "\n\n" + autopilot_line(_pilot_store().state(), _pilot_store().is_running()))
     title = "持倉與損益"
     if config.settings.mode == "replay":
         replay_date = getattr(account.prices, "replay_date", None)
@@ -390,3 +394,89 @@ async def on_replay_set_date(action: cl.Action):
 @cl.action_callback("show_usage")
 async def on_show_usage(action: cl.Action):
     await cl.Message(content=usage_detail_md(get_ledger().summary())).send()
+
+
+# ---------------------------------------------------------------------------
+# 自動模式（獨立子行程；這裡只負責開始／停止、設定偏好、顯示紀錄）
+# ---------------------------------------------------------------------------
+
+def _pilot_store():
+    from agents.autopilot import AutopilotStore
+
+    return AutopilotStore.default()
+
+
+def _autopilot_actions(running: bool) -> list[cl.Action]:
+    actions = [cl.Action(name="autopilot_prefs", payload={}, label="✏️ 設定投資偏好")]
+    if running:
+        actions.append(cl.Action(name="autopilot_stop", payload={}, label="⏹️ 停止自動模式"))
+    elif config.settings.mode == "live":
+        actions.append(cl.Action(name="autopilot_start", payload={"kind": "live"}, label="▶️ 開始即時自動模式"))
+    else:
+        actions.append(cl.Action(name="autopilot_start", payload={"kind": "replay"}, label="▶️ 自動回放 N 個交易日"))
+    actions.append(cl.Action(name="autopilot", payload={}, label="🔄 重新整理狀態"))
+    return actions
+
+
+async def _show_autopilot(prefix: str = "") -> None:
+    store = _pilot_store()
+    running = store.is_running()
+    content = autopilot_md(store.state(), running, store.preferences(), store.log_entries(limit=3),
+                           config.settings)
+    await cl.Message(content=(prefix + "\n\n" if prefix else "") + content,
+                     actions=_autopilot_actions(running)).send()
+    await _refresh_panel()
+
+
+@cl.action_callback("autopilot")
+async def on_autopilot(action: cl.Action):
+    await _show_autopilot()
+
+
+@cl.action_callback("autopilot_prefs")
+async def on_autopilot_prefs(action: cl.Action):
+    store = _pilot_store()
+    async with ui_task():
+        res = await cl.AskUserMessage(
+            content="請用一段話描述你的投資偏好（例如「偏好半導體和金融股，保守一點，不要碰航運」）。"
+                    f"\n目前：{store.preferences() or '（未設定）'}", timeout=300).send()
+        text = (res or {}).get("output", "").strip()
+        if not text:
+            return
+        store.set_preferences(text)
+    await _show_autopilot("✅ 已更新投資偏好，下一輪開始生效。偏好只會讓決策更保守，不能放寬風控規則。")
+
+
+@cl.action_callback("autopilot_start")
+async def on_autopilot_start(action: cl.Action):
+    from agents.autopilot import start_background
+
+    ledger = get_ledger()
+    if ledger.exceeded():
+        await cl.ErrorMessage(content=budget_message(ledger)).send()
+        return
+    kind = action.payload.get("kind", "live")
+    async with ui_task():
+        if kind == "replay":
+            res = await cl.AskUserMessage(content="要自動回放幾個交易日？（1～60，預設 20；本次花費上限 $5）",
+                                          timeout=120).send()
+            text = (res or {}).get("output", "").strip() or "20"
+            if not text.isdigit() or not 1 <= int(text) <= 60:
+                await cl.ErrorMessage(content="請輸入 1～60 的整數").send()
+                return
+            args = ["replay", "--days", text]
+        else:
+            args = ["run"]
+        try:
+            pid = start_background(args, config.settings.mode)
+        except RuntimeError as exc:
+            await cl.ErrorMessage(content=str(exc)).send()
+            return
+    await _show_autopilot(f"▶️ 自動模式已在背景啟動（程式編號 {pid}）。關掉瀏覽器也會繼續執行；"
+                          "按「重新整理狀態」查看最新進度。")
+
+
+@cl.action_callback("autopilot_stop")
+async def on_autopilot_stop(action: cl.Action):
+    _pilot_store().request_stop()
+    await _show_autopilot("⏹️ 已送出停止指令，約 30 秒內停止（正在分析的那一檔會先做完）。")

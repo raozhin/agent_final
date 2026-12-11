@@ -153,6 +153,11 @@ class TwseDailyClient:
         self._fetch_json = fetch_json
         self.cache = cache or TTLCache(DAILY_ALL_CACHE_TTL)
 
+    async def all_rows(self) -> list[dict]:
+        """全部上市股票的盤後資料（自動模式選股用）。"""
+        await self.get("2330")          # 確保已下載並快取
+        return [parse_daily_all_row(r) for r in (self.cache.get("all") or {}).values()]
+
     async def get(self, symbol: str) -> dict | None:
         code = normalize_symbol(symbol)
         table = self.cache.get("all")

@@ -31,6 +31,7 @@ from agent_framework import Agent, AgentResponse
 
 from agents import news_sentiment, risk_manager, technical_analyst, trade_executor
 from agents.orchestrator import TradeDecision, build_decision_prompt, create_decision_agent
+from agents.news_cache import get_news_cache
 from agents.usage import BudgetExceededError, budget_message, get_ledger
 
 logger = logging.getLogger(__name__)
@@ -82,6 +83,8 @@ class WorkflowReport:
     execution_status: str | None = None
     outcome: str = "hold"
     usage: dict[str, dict] = field(default_factory=dict)
+    news_cached: bool = False             # 新聞面是否沿用今日快取
+    exit_reason: str | None = None        # 自動出場原因（停損／停利）
 
     @property
     def outcome_label(self) -> str:
@@ -241,11 +244,13 @@ class TradingWorkflow:
         return final
 
     async def run(self, symbol: str, user_note: str | None = None,
-                  emit: EmitFn | None = None, confirm: ConfirmFn | None = None) -> WorkflowReport:
+                  emit: EmitFn | None = None, confirm: ConfirmFn | None = None,
+                  exit_on_take_profit: bool = False) -> WorkflowReport:
+        """exit_on_take_profit：自動模式用，觸發停利時也由程式直接提出賣出（手動分析時交給協調者判斷）。"""
         emit = emit or _noop_emit
         report = None
         try:
-            report = await self._run(symbol, user_note, emit, confirm)
+            report = await self._run(symbol, user_note, emit, confirm, exit_on_take_profit)
             return report
         finally:
             await self.agents.close()
@@ -253,7 +258,7 @@ class TradingWorkflow:
             await emit("done", "流程結束", {"outcome": report.outcome if report else "error"})
 
     async def _run(self, symbol: str, user_note: str | None, emit: EmitFn,
-                   confirm: ConfirmFn | None) -> WorkflowReport:
+                   confirm: ConfirmFn | None, exit_on_take_profit: bool = False) -> WorkflowReport:
         from mcp_servers.twstock_data.realtime import normalize_symbol
 
         report = WorkflowReport(symbol=normalize_symbol(symbol))
@@ -276,27 +281,46 @@ class TradingWorkflow:
         if report.name is None:
             report.name = await self.account.lookup_name(code)
         if held and held["stop_loss_triggered"]:
+            report.exit_reason = "停損"
             report.guardrail_notes.append(f"持股虧損 {held['pnl_pct']}%，已觸發停損，程式直接提出賣出")
             report.decision = {"action": "sell", "confidence": "高",
                                "rationale": "觸發停損，依紀律賣出（程式判定，未詢問 LLM）"}
             report.technical_text = f"觸發停損（虧損 {held['pnl_pct']}%），依停損紀律出場"
             report.news_text = "停損紀律優先，不依新聞面判斷"
             return await self._propose_and_execute(report, "sell", emit, confirm)
+        if held and exit_on_take_profit and held["take_profit_triggered"]:
+            report.exit_reason = "停利"
+            report.guardrail_notes.append(f"持股獲利 {held['pnl_pct']}%，已觸發停利，自動模式由程式直接提出賣出")
+            report.decision = {"action": "sell", "confidence": "高",
+                               "rationale": "觸發停利，自動模式依紀律獲利了結（程式判定，未詢問 LLM）"}
+            report.technical_text = f"觸發停利（獲利 {held['pnl_pct']}%），依停利紀律出場"
+            report.news_text = "停利紀律優先，不依新聞面判斷"
+            return await self._propose_and_execute(report, "sell", emit, confirm)
 
         # ---- 1. 技術面 ∥ 新聞面（平行） ----
         await emit("stage", "技術分析 ∥ 新聞情緒（平行執行）", {})
         tech_prompt = technical_analyst.build_prompt(code, user_note)
         as_of = self.replay_date()
-        news_prompt = news_sentiment.build_prompt(code, report.name, as_of)
-        tech_res, news_res = await asyncio.gather(
-            self._run_agent(technical_analyst.NAME, self.agents.technical(), tech_prompt, emit, report),
-            self._run_agent(news_sentiment.NAME, self.agents.news(as_of), news_prompt, emit, report),
-        )
+        news_cache = get_news_cache()
+        cached_news = news_cache.get(code, as_of)
+        tech_task = self._run_agent(technical_analyst.NAME, self.agents.technical(), tech_prompt, emit, report)
+        if cached_news:
+            # 今天已分析過這檔的新聞：直接沿用，不再網路搜尋（省費用）
+            await emit("agent_done", news_sentiment.NAME, {"text": "（沿用今日新聞分析快取）\n" + cached_news})
+            tech_res, news_text = await tech_task, cached_news
+        else:
+            news_prompt = news_sentiment.build_prompt(code, report.name, as_of)
+            tech_res, news_res = await asyncio.gather(
+                tech_task, self._run_agent(news_sentiment.NAME, self.agents.news(as_of), news_prompt, emit, report))
+            news_text = news_res.text if news_res else ""
         report.technical_text = (tech_res.text if tech_res else "") or technical_analyst.INCOMPLETE_MESSAGE
-        report.news_text = (news_res.text if news_res else "") or news_sentiment.INCOMPLETE_MESSAGE
+        report.news_text = news_text or news_sentiment.INCOMPLETE_MESSAGE
+        report.news_cached = bool(cached_news)
         report.technical_verdict = technical_analyst.parse_verdict(report.technical_text).verdict
         nv = news_sentiment.parse_news_verdict(report.news_text)
         report.news_verdict, report.news_major_risk = nv.verdict, nv.major_risk
+        if not cached_news and nv.verdict != "無法判斷":
+            news_cache.put(code, report.news_text, as_of)
 
         # ---- 2. 協調者決策（結構化輸出） ----
         await emit("stage", "協調者決策", {})

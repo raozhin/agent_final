@@ -84,7 +84,7 @@ class Settings:
     price_web_search_per_1k: float = 10.0   # 網路搜尋工具每 1000 次呼叫（請以 Azure 實際牌價為準）
     max_web_searches: int = 2               # 新聞 Agent 每次最多搜尋次數（由 API 強制，不只靠提示詞）
     max_agent_rounds: int = 8
-    auto_analysis_interval_min: int = 0
+    auto_analysis_interval_min: int = 30    # 自動模式每輪間隔（分鐘），限制在 15～60
 
     # ===== 人機協作 / 模擬帳戶 =====
     require_order_confirmation: bool = True
@@ -102,6 +102,17 @@ class Settings:
     risk_approval_ttl_min: int = 10         # 風控核准單號有效分鐘數
     target_position_pct: float = 0.10       # 買進時的目標部位（占總資產），實際股數由程式計算
     replay_symbols: tuple[str, ...] = ("2330", "2317", "2454", "2884", "2881", "2603", "2412", "0050")
+    # ---- 自動模式（autopilot） ----
+    auto_max_picks: int = 3                 # 每輪最多完整分析幾檔（不含停損／停利出場）
+    auto_daily_budget_usd: float = 1.5      # 即時自動模式每天的花費上限
+    auto_screen_top_n: int = 20             # 從盤後資料依成交金額取前 N 檔當候選
+    auto_cooldown_min: int = 120            # 同一檔股票分析後，多久內不再重複分析
+    news_cache_enabled: bool = True         # 新聞結果每檔每天只搜尋一次
+
+    @property
+    def watchlist(self) -> tuple[str, ...]:
+        """觀察清單：與回放股票共用 REPLAY_SYMBOLS 設定。"""
+        return self.replay_symbols
 
     @property
     def orchestrator_deployment(self) -> str:
@@ -138,7 +149,7 @@ def load_settings() -> Settings:
         price_web_search_per_1k=_get_float("PRICE_WEB_SEARCH_PER_1K", 10.0),
         max_web_searches=_get_int("MAX_WEB_SEARCHES", 2),
         max_agent_rounds=_get_int("MAX_AGENT_ROUNDS", 8),
-        auto_analysis_interval_min=_get_int("AUTO_ANALYSIS_INTERVAL_MIN", 0),
+        auto_analysis_interval_min=min(60, max(15, _get_int("AUTO_ANALYSIS_INTERVAL_MIN", 30))),
         require_order_confirmation=_get_bool("REQUIRE_ORDER_CONFIRMATION", True),
         initial_cash_twd=_get_float("INITIAL_CASH_TWD", 1_000_000),
         allow_odd_lot=_get_bool("ALLOW_ODD_LOT", False),
@@ -153,6 +164,11 @@ def load_settings() -> Settings:
         target_position_pct=_get_float("TARGET_POSITION_PCT", 0.10),
         replay_symbols=tuple(x.strip() for x in os.getenv(
             "REPLAY_SYMBOLS", "2330,2317,2454,2884,2881,2603,2412,0050").split(",") if x.strip()),
+        auto_max_picks=min(5, max(1, _get_int("AUTO_MAX_PICKS", 3))),
+        auto_daily_budget_usd=_get_float("AUTO_DAILY_BUDGET_USD", 1.5),
+        auto_screen_top_n=_get_int("AUTO_SCREEN_TOP_N", 20),
+        auto_cooldown_min=_get_int("AUTO_COOLDOWN_MIN", 120),
+        news_cache_enabled=_get_bool("NEWS_CACHE_ENABLED", True),
     )
 
 

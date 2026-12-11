@@ -7,8 +7,12 @@ from __future__ import annotations
 
 MODE_LABELS = {"live": "即時模式（live）", "replay": "歷史回放模式（replay）"}
 SIDE_LABELS = {"buy": "買進", "sell": "賣出"}
+# 實際成交價格（不是推估）：即時的當盤成交價、回放日收盤價
+ACTUAL_PRICE_SOURCES = ("last_trade", "replay_close")
+
 PRICE_SOURCE_LABELS = {
     "last_trade": "成交價",
+    "replay_close": "回放日收盤價",
     "mid_quote": "買賣中間價（推估）",
     "best_bid": "最佳買價（推估）",
     "best_ask": "最佳賣價（推估）",
@@ -100,10 +104,10 @@ def account_panel_md(acct: dict) -> str:
     else:
         lines += ["| 代號 | 名稱 | 股數 | 均價 | 現價 | 未實現損益 | 報酬率 |", "|---|---|---:|---:|---:|---:|---:|"]
         for p in positions:
-            price = f"{p['price']}" + ("*" if p.get("price_source") != "last_trade" else "")
+            price = f"{p['price']}" + ("*" if p.get("price_source") not in ACTUAL_PRICE_SOURCES else "")
             lines.append(f"| {p['symbol']} | {p.get('name') or ''} | {p['shares']:,} | {p['avg_cost']} | {price} | "
                          f"{signed(p['net'])} | {signed(p['net_pct'], '%')} |")
-        if any(p.get("price_source") != "last_trade" for p in positions):
+        if any(p.get("price_source") not in ACTUAL_PRICE_SOURCES for p in positions):
             lines.append("\n\\* 現價非即時成交價（推估或以均價代替）")
     if acct.get("warning"):
         lines.append(f"\n⚠️ {acct['warning']}")
@@ -183,3 +187,32 @@ def usage_detail_md(summary: dict) -> str:
             lines.append(f"| {name} | {a['calls']:,} | {a['tokens']:,} | ${a['cost_usd']:.4f} |")
     lines.append("\n估算依 .env 的 PRICE_* 設定（含網路搜尋次數）；實際帳單以 Azure 入口網站為準。")
     return "\n".join(lines)
+
+
+def autopilot_md(state: dict, running: bool, prefs: str, entries: list[dict], settings) -> str:
+    """自動模式的狀態說明。"""
+    mode = state.get("mode")
+    lines = ["### 🤖 自動模式",
+             f"- 狀態：{'🟢 執行中' if running else '⚪ 未執行'}"
+             + (f"（{'回放' if mode == 'replay' else '即時'}，{state.get('status', '')}）" if running else ""),
+             f"- 投資偏好：{prefs or '（尚未設定，採保守原則）'}",
+             f"- 每輪間隔 {settings.auto_analysis_interval_min} 分鐘、最多分析 {settings.auto_max_picks} 檔；"
+             f"即時模式每日花費上限 ${settings.auto_daily_budget_usd:.2f}",
+             f"- 觀察清單：{'、'.join(settings.watchlist)}",
+             "- 自動模式不會跳出下單確認，但風控仍有否決權、每筆交易都記錄理由；全部是模擬交易。"]
+    if state.get("last_report"):
+        lines.append(f"- 最近的每日報告：`{state['last_report']}`")
+    if entries:
+        from agents.autopilot import RoundResult
+
+        lines += ["", "#### 最近幾輪"]
+        lines += [RoundResult(**e).summary_md() for e in entries]
+    return "\n".join(lines)
+
+
+def autopilot_line(state: dict, running: bool) -> str:
+    """側邊面板用的一行狀態。"""
+    if not running:
+        return "⚪ 自動模式：未執行"
+    kind = "回放" if state.get("mode") == "replay" else "即時"
+    return f"🟢 自動模式（{kind}）：{state.get('status', '執行中')}"

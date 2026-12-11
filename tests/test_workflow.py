@@ -82,9 +82,10 @@ class FakeAgents:
             # 從流程送來的提示詞讀出程式算好的股數（「…，2000 股。」）
             prompt = " ".join(m.text for m in messages)
             shares = int(re.search(r"(\d+) 股", prompt).group(1))
-            return tool_call("check_order_risk", symbol="2884", side=self._side, shares=shares)
+            side = re.search(r"side=(buy|sell)", prompt).group(1)     # 和真的風控 Agent 一樣從提示詞讀方向
+            symbol = re.search(r"台股 (\w+)", prompt).group(1)
+            return tool_call("check_order_risk", symbol=symbol, side=side, shares=shares)
 
-        self._side = "buy" if self.action != "sell" else "sell"
         return Agent(client=ScriptedChatClient([call, answer]), tools=[check_order_risk], name="r")
 
     def executor(self):
