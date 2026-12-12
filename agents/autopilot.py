@@ -438,7 +438,7 @@ class Autopilot:
 
         rules = getattr(self.account, "rules", None)
         risk = getattr(rules, "risk", None) or RiskRules()
-        lot = getattr(rules, "lot_size", None) or risk.lot_size
+        lot = risk.lot_size            # 實際交易單位：允許零股時為 1，否則 1000（與風控計算股數一致）
         try:
             acct = await self.account.get_account()
             equity = float(acct.get("equity") or 0) if acct.get("ok", True) else 0.0
@@ -621,7 +621,27 @@ class Autopilot:
                 if not await self._sleep_until(TICK_SECONDS):
                     break
         finally:
+            await self._final_report()
             self.store.update_state(enabled=False, pid=None, status="已停止")
+
+    async def _final_report(self) -> None:
+        """停止時補寫當天報告與權益紀錄（今天有跑過分析、且還沒寫過收盤報告時）。
+
+        收盤前停止：寫的是「停止當下」的報告，之後重新啟動並跑到收盤，13:35 會再覆寫成收盤版本。
+        """
+        try:
+            now = now_tpe()
+            today = now.date().isoformat()
+            st = self.store.state()
+            if st.get("last_report_day") == today or not self.store.log_entries(day=today, mode="live"):
+                return
+            path = await self.write_daily_report(today)
+            closed = (now.hour, now.minute) >= REPORT_AFTER
+            extra = {"last_report_day": today} if closed else {}
+            self.store.update_state(last_report=str(path), **extra)
+            logger.info("停止前已補寫 %s 報告：%s", today, path)
+        except Exception as exc:                      # 補寫失敗不影響停止
+            logger.warning("停止前補寫報告失敗：%s", exc)
 
     async def run_replay(self, days: int, max_cost: float) -> None:
         """回放：每輪是一個交易日（收盤時點），跑完產生該日報告後推進一天。"""

@@ -94,3 +94,16 @@ def test_position_alerts():
     assert alerts["2330"]["stop_loss_triggered"] and alerts["2330"]["pnl_pct"] == -9.0
     assert alerts["2317"]["take_profit_triggered"] and alerts["2317"]["action_hint"] == "可考慮停利"
     assert alerts["2454"]["action_hint"] == "續抱觀察"
+
+
+def test_suggest_shares_first_buy_then_add_up_to_cap():
+    from tools.risk_rules import suggest_order_shares
+
+    rules = RiskRules(max_position_pct=0.25, max_total_exposure_pct=0.9, lot_size=1)
+    first = suggest_order_shares(summary(), "2330", "buy", 100.0, rules, target_position_pct=0.15)
+    assert first["shares"] == 1500                                   # 100 萬 × 15% ÷ 100 元
+    held = summary(cash=850_000, positions=[pos(shares=1500)])
+    add = suggest_order_shares(held, "2330", "buy", 100.0, rules, target_position_pct=0.15)
+    assert 990 <= add["shares"] <= 1000 and add["reason"].startswith("加碼")   # 加碼到約 25%（扣手續費）
+    full = summary(cash=750_000, positions=[pos(shares=2500)])
+    assert suggest_order_shares(full, "2330", "buy", 100.0, rules, 0.15)["shares"] == 0

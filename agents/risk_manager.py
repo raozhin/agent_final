@@ -31,11 +31,11 @@ INSTRUCTIONS = """
 ## 工作流程
 1. 對擬下的單呼叫 check_order_risk（symbol、side、shares）。這是程式計算的硬性規則檢查。
 2. 若 passed=false：結論為「否決」，逐條說明未通過的規則（照抄 checks 的 detail）。
-   - 若只是買進股數超過上限，且 max_buy_shares 至少 1000 股，你可以改用 max_buy_shares 再呼叫一次 check_order_risk（只能重試一次）。
+   - 若只是買進股數超過上限，且 max_buy_shares 大於 0，你可以改用 max_buy_shares 再呼叫一次 check_order_risk（只能重試一次）。
 3. 若 passed=true，再做質性判斷，以下任一情況要「否決」：
    - 買單，但技術面結論為「偏空」
    - 買單，但新聞面結論為「負面」或有「重大利空」
-   - 技術面或新聞面為「無法判斷」，且這是買單
+   - 買單，但技術面為「無法判斷」（新聞面「無法判斷」不單獨構成否決，例如搜尋失敗）
    賣單（特別是觸發停損時）原則上核准，以控制風險為優先。
 4. 需要了解整體持股時可呼叫 check_positions_risk 或 get_account。
 

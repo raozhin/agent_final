@@ -71,6 +71,7 @@ def suggest_order_shares(
     - 買進：目標是讓該股市值達到總資產的 target_position_pct，
       但不超過風控上限（單一個股、總持股比例、現金）；
       若目標不足一張、而風控上限允許，則買一張
+    - 加碼（已持有再買）：目標放寬到單一個股上限 max_position_pct
     - 賣出：賣出全部持股
     回傳 {"shares", "reason"}；shares 為 0 表示不建議下單。
     """
@@ -94,7 +95,8 @@ def suggest_order_shares(
     exposure_room = equity * rules.max_total_exposure_pct - summary["market_value"]
     max_allowed = min(by_position, max(0, int(exposure_room // (price * lot)) * lot))
 
-    target_value = equity * target_position_pct - held * price
+    goal_pct = rules.max_position_pct if held > 0 else target_position_pct   # 已持有：加碼到個股上限
+    target_value = equity * goal_pct - held * price
     target = max(0, int(target_value // (price * lot)) * lot)
     if target == 0 and max_allowed >= lot and held == 0:
         target = lot
@@ -103,10 +105,10 @@ def suggest_order_shares(
         reason = (
             f"風控上限內無法再買（一張 {price * lot:,.0f} 元；單一個股上限 {rules.max_position_pct * 100:.0f}% "
             f"約 {equity * rules.max_position_pct:,.0f} 元）" if max_allowed == 0
-            else f"已達目標部位 {target_position_pct * 100:.0f}%"
+            else f"已達目標部位 {goal_pct * 100:.0f}%"
         )
     else:
-        reason = (f"目標部位為總資產 {target_position_pct * 100:.0f}%（約 {equity * target_position_pct:,.0f} 元），"
+        reason = (f"{'加碼，' if held else ''}目標部位為總資產 {goal_pct * 100:.0f}%（約 {equity * goal_pct:,.0f} 元），"
                   f"風控上限最多 {max_allowed} 股，建議 {shares} 股")
     return {"shares": shares, "reason": reason, "max_allowed": max_allowed}
 

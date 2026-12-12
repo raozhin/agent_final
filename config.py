@@ -96,16 +96,16 @@ class Settings:
     commission_discount: float = 1.0        # 手續費折扣，例如 6 折填 0.6
 
     # ===== 風控規則（由 tools/risk_rules.py 以程式檢查）=====
-    max_position_pct: float = 0.20          # 單一個股占總資產上限
-    max_total_exposure_pct: float = 0.80    # 全部持股占總資產上限
+    max_position_pct: float = 0.25          # 單一個股占總資產上限
+    max_total_exposure_pct: float = 0.90    # 全部持股占總資產上限
     stop_loss_pct: float = 8.0              # 停損：虧損達此百分比
-    take_profit_pct: float = 15.0           # 停利：獲利達此百分比
+    take_profit_pct: float = 20.0           # 停利：獲利達此百分比
     max_orders_per_day: int = 10            # 每日成交筆數上限
     risk_approval_ttl_min: int = 10         # 風控核准單號有效分鐘數
-    target_position_pct: float = 0.10       # 買進時的目標部位（占總資產），實際股數由程式計算
+    target_position_pct: float = 0.15       # 買進時的目標部位（占總資產），實際股數由程式計算
     replay_symbols: tuple[str, ...] = ("2330", "2317", "2454", "2884", "2881", "2603", "2412", "0050")
     # ---- 自動模式（autopilot） ----
-    auto_max_picks: int = 3                 # 每輪最多完整分析幾檔（不含停損／停利出場）
+    auto_max_picks: int = 4                 # 每輪最多完整分析幾檔（不含停損／停利出場）
     auto_daily_budget_usd: float = 1.5      # 即時自動模式每天的花費上限
     auto_screen_top_n: int = 0              # （選填）另外從盤後資料依成交金額取前 N 檔當候選；0 表示不用
     auto_holding_review_hours: int = 72     # 狀況穩定的持股多久例行重新分析一次（小時）
@@ -161,16 +161,16 @@ def load_settings() -> Settings:
         allow_odd_lot=_get_bool("ALLOW_ODD_LOT", True),
         allow_after_hours_orders=_get_bool("ALLOW_AFTER_HOURS_ORDERS", False),
         commission_discount=_get_float("COMMISSION_DISCOUNT", 1.0),
-        max_position_pct=_get_float("MAX_POSITION_PCT", 0.20),
-        max_total_exposure_pct=_get_float("MAX_TOTAL_EXPOSURE_PCT", 0.80),
+        max_position_pct=_get_float("MAX_POSITION_PCT", 0.25),
+        max_total_exposure_pct=_get_float("MAX_TOTAL_EXPOSURE_PCT", 0.90),
         stop_loss_pct=_get_float("STOP_LOSS_PCT", 8.0),
-        take_profit_pct=_get_float("TAKE_PROFIT_PCT", 15.0),
+        take_profit_pct=_get_float("TAKE_PROFIT_PCT", 20.0),
         max_orders_per_day=_get_int("MAX_ORDERS_PER_DAY", 10),
         risk_approval_ttl_min=_get_int("RISK_APPROVAL_TTL_MIN", 10),
-        target_position_pct=_get_float("TARGET_POSITION_PCT", 0.10),
+        target_position_pct=_get_float("TARGET_POSITION_PCT", 0.15),
         replay_symbols=tuple(x.strip() for x in os.getenv(
             "REPLAY_SYMBOLS", "2330,2317,2454,2884,2881,2603,2412,0050").split(",") if x.strip()),
-        auto_max_picks=min(5, max(1, _get_int("AUTO_MAX_PICKS", 3))),
+        auto_max_picks=min(5, max(1, _get_int("AUTO_MAX_PICKS", 4))),
         auto_daily_budget_usd=_get_float("AUTO_DAILY_BUDGET_USD", 1.5),
         auto_screen_top_n=_get_int("AUTO_SCREEN_TOP_N", 0),
         auto_holding_review_hours=min(240, max(1, _get_int("AUTO_HOLDING_REVIEW_HOURS", 72))),

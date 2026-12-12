@@ -4,7 +4,7 @@
     0. 持股巡檢：若該股已觸發停損 → 直接提出賣出（停損紀律由程式強制，不問 LLM）
     1. 技術分析 Agent ∥ 新聞情緒 Agent（asyncio.gather 平行執行，同課堂 parallel_pipeline 寫法）
     2. 協調者 Agent 綜合兩者，以結構化輸出決定 buy / sell / hold
-    3. 程式護欄：沒持股不能賣；技術面無法判斷或有重大利空不買
+    3. 程式護欄：沒持股不能賣；技術面無法判斷、有重大利空或持股虧損中（攤平）不買
     4. 程式計算下單股數（目標部位與風控上限）
     5. 風控 Agent 審核 → 否決就停止（核心規則 3）
     6. 人工確認（Chainlit 按鈕；config 可關閉）→ 取消就停止（核心規則 4）
@@ -341,6 +341,9 @@ class TradingWorkflow:
             action = "hold"
         if action == "buy" and report.news_major_risk:
             report.guardrail_notes.append("新聞面有重大利空，不買進")
+            action = "hold"
+        if action == "buy" and held and (held.get("pnl_pct") or 0) < 0:
+            report.guardrail_notes.append(f"持股虧損 {held['pnl_pct']}%，不攤平（只加碼獲利中的部位）")
             action = "hold"
         if action == "hold":
             report.outcome = "hold"

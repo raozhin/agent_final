@@ -16,8 +16,8 @@ from pathlib import Path
 
 MIN_MEMBERS = 3
 STRONG_MOVE_PCT = 3.0
-OVERHEATED_CHANGE_PCT = 7.0   # 當日漲幅超過這個值視為追高風險
-OVERHEATED_RSI = 75.0
+OVERHEATED_CHANGE_PCT = 9.0   # 當日漲幅超過這個值（接近漲停）視為追高風險
+OVERHEATED_RSI = 80.0
 
 _NEGATIVE = r"(不要|不想|別|避開|排除|不碰|不買|不考慮)"
 

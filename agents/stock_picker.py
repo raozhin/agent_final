@@ -54,7 +54,7 @@ def create_picker_agent(client=None, max_picks: int = 3) -> Agent:
 def build_prompt(candidates: list[dict], preferences: str | None, context: str, ranking: str | None = None) -> str:
     return (
         f"{context}\n\n"
-        f"【使用者投資偏好】\n{preferences or '（未設定，採保守原則）'}\n\n"
+        f"【使用者投資偏好】\n{preferences or '（未設定）'}\n\n"
         f"【強勢族群排行（程式計算）】\n{ranking or '（無法取得族群資料）'}\n\n"
         f"【候選股票表（JSON，數字由程式計算）】\n{json.dumps(candidates, ensure_ascii=False)}\n\n"
         "請挑出這一輪要完整分析的股票。"

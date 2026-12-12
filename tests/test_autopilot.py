@@ -313,7 +313,7 @@ THEMES = {
     "金融": ["2884", "2881", "2882"],
     "電信": ["2412", "3045"],                    # 只有 2 檔，不列入排行
 }
-MOVES = {"2408": 4.0, "2344": 2.5, "2337": 8.5, "8299": -0.5,     # 記憶體：平均 +3.63%，2337 漲太多（過熱）
+MOVES = {"2408": 4.0, "2344": 2.5, "2337": 9.5, "8299": -0.5,     # 記憶體：平均 +3.88%，2337 接近漲停（過熱）
          "2603": 6.0, "2609": 5.0, "2615": 4.0,                   # 航運：最強
          "2884": -1.0, "2881": 0.5, "2882": -0.8,                 # 金融：偏弱
          "2412": 1.0, "3045": 2.0}
@@ -323,16 +323,16 @@ def test_theme_strength_ranking():
     ranking = th.theme_strength(THEMES, {c: {"change_pct": v, "name": c} for c, v in MOVES.items()})
     assert [t["theme"] for t in ranking] == ["航運", "記憶體", "金融"]          # 電信成員太少
     mem = ranking[1]
-    assert mem["avg_change_pct"] == 3.62 and mem["up_ratio"] == 0.75 and mem["strong_count"] == 2
-    assert mem["score"] == round(3.625 + 0.25 * 2, 2)
+    assert mem["avg_change_pct"] == 3.88 and mem["up_ratio"] == 0.75 and mem["strong_count"] == 2
+    assert mem["score"] == round(3.875 + 0.25 * 2, 2)
     assert [m["symbol"] for m in mem["leaders"]][:2] == ["2337", "2408"]
-    assert "記憶體：平均 +3.62%，上漲 3/4 檔" in th.ranking_md(ranking)
+    assert "記憶體：平均 +3.88%，上漲 3/4 檔" in th.ranking_md(ranking)
 
 
 def test_theme_candidates_skip_overheated_and_weak_themes():
     ranking = th.theme_strength(THEMES, {c: {"change_pct": v, "name": c} for c, v in MOVES.items()})
     picked = th.theme_candidates(ranking, top_themes=3, per_theme=2)
-    assert "2337" not in picked                                   # 漲 8.5% → 追高風險，跳過
+    assert "2337" not in picked                                   # 漲 9.5% → 追高風險，跳過
     assert picked["2408"] == "強勢族群：記憶體" and picked["2344"] == "強勢族群：記憶體"
     assert not any(c in picked for c in ("2884", "2881", "2882"))  # 金融平均下跌，不算強勢
     weak = th.theme_candidates(ranking, top_themes=1, per_theme=1, include={"金融"})
@@ -465,3 +465,46 @@ async def test_stable_holding_is_not_reanalyzed_every_round(tmp_path):
     pilot.now = Clock(NOW + timedelta(hours=73))                         # 太久沒看 → 例行檢查
     cands = {c["symbol"]: c for c in await pilot.build_candidates(positions, set())}
     assert cands["2884"]["review_reason"] == "例行檢查"
+
+
+# ---------------------------------------------------------------------------
+# 停止時補寫當天報告
+# ---------------------------------------------------------------------------
+
+async def test_stop_writes_todays_report(tmp_path, monkeypatch):
+    import agents.autopilot as ap
+
+    pilot, svc, *_ = make_pilot(tmp_path)
+    assert pilot.mode == "live"
+    await pilot.run_round()                                            # 12/14 10:00 跑過一輪
+    path = pilot.store.reports_dir("live") / "2026-12-14.md"
+
+    monkeypatch.setattr(ap, "now_tpe", lambda: NOW.replace(hour=11))  # 盤中停止
+    await pilot._final_report()
+    assert path.exists() and [p["date"] for p in pilot.store.equity_curve("live")] == ["2026-12-14"]
+    assert pilot.store.state().get("last_report_day") is None          # 收盤前的版本，13:35 仍會覆寫
+
+    monkeypatch.setattr(ap, "now_tpe", lambda: NOW.replace(hour=13, minute=40))
+    await pilot._final_report()
+    assert pilot.store.state()["last_report_day"] == "2026-12-14"
+
+
+async def test_stop_without_rounds_today_writes_nothing(tmp_path, monkeypatch):
+    import agents.autopilot as ap
+
+    pilot, *_ = make_pilot(tmp_path)
+    monkeypatch.setattr(ap, "now_tpe", lambda: NOW)
+    await pilot._final_report()
+    assert not pilot.store.reports_dir("live").exists() or not list(pilot.store.reports_dir("live").glob("*.md"))
+
+
+async def test_odd_lot_account_keeps_high_priced_candidates(tmp_path):
+    from dataclasses import replace
+
+    from tools.risk_rules import RiskRules
+
+    market = FakeMarket(snapshots={"2884": BULL, "2330": {**BULL, "close": 254.5}})
+    pilot, svc, *_ = make_pilot(tmp_path, market=market)
+    svc.rules = replace(svc.rules, risk=replace(svc.rules.risk or RiskRules(), lot_size=1))
+    cands = await pilot.build_candidates([], set())
+    assert {c["symbol"] for c in cands} == {"2884", "2330"}            # 零股：高價股也買得起

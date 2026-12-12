@@ -320,3 +320,19 @@ async def test_chat_orchestrator_runs_workflow_tool_and_keeps_history(tmp_path):
     assert {"TechnicalAnalysis", "NewsSentiment", "run_trading_workflow"} <= tool_names
     assert "place_order" not in tool_names  # 協調者不能直接下單
     await chat.close()
+
+
+async def test_add_to_winning_position_but_never_average_down(tmp_path):
+    prices = FakePrices({"2884": 39.1})
+    svc = make_svc(tmp_path, prices)
+    first, *_ = await run(tmp_path, svc=svc, require_confirmation=False)
+    held = svc.store.load()["positions"]["2884"]["shares"]
+    assert first.outcome == "filled"
+
+    prices.prices["2884"] = 41.0                                       # 獲利中 → 可加碼
+    add, *_ = await run(tmp_path, svc=svc, require_confirmation=False)
+    assert add.outcome == "filled" and svc.store.load()["positions"]["2884"]["shares"] > held
+
+    prices.prices["2884"] = 37.0                                       # 虧損中 → 程式擋下攤平
+    down, *_ = await run(tmp_path, svc=svc, require_confirmation=False)
+    assert down.outcome == "hold" and any("不攤平" in n for n in down.guardrail_notes)
