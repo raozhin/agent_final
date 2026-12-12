@@ -112,11 +112,26 @@ class FakeDaily:
         return self.rows
 
 
+class FakeQuotes:
+    def __init__(self, moves=None, error=None):
+        self.moves = moves or {}          # 代號 → 漲跌幅
+        self.error = error
+        self.batches = []
+
+    async def get_quotes(self, codes):
+        assert len(codes) <= 20                       # 和即時報價一樣，一次最多 20 檔
+        self.batches.append(list(codes))
+        if self.error:
+            raise self.error
+        return {c: {"symbol": c, "name": f"股{c}", "change_pct": self.moves[c]} for c in codes if c in self.moves}
+
+
 class FakeMarket:
-    def __init__(self, is_open=True, snapshots=None, rows=None):
+    def __init__(self, is_open=True, snapshots=None, rows=None, moves=None, quote_error=None):
         self.is_open = is_open
         self.snapshots = snapshots or {}
         self.daily = FakeDaily(rows or [])
+        self.quotes = FakeQuotes(moves, quote_error)
         self.indicator_calls = []
 
     async def market_status(self):
@@ -134,11 +149,12 @@ def picker_reply(*symbols, note="依偏好挑選"):
                              "note": note}, ensure_ascii=False))
 
 
-def make_pilot(tmp_path, svc=None, market=None, picks=("2884",), action="buy", **settings_kw):
+def make_pilot(tmp_path, svc=None, market=None, picks=("2884",), action="buy", themes=None, **settings_kw):
     svc = svc or make_svc(tmp_path, FakePrices({"2884": 39.1, "2330": 100.0}))
     market = market or FakeMarket(snapshots={"2884": BULL, "2330": BEAR})
-    kw = dict(replay_symbols=("2884", "2330"), auto_screen_top_n=0, auto_max_picks=3,
-              auto_daily_budget_usd=1.5, auto_cooldown_min=120)
+    kw = dict(watchlist_symbols=("2884", "2330"), replay_symbols=("2884", "2330"), auto_screen_top_n=0,
+              auto_max_picks=3, auto_daily_budget_usd=1.5, auto_cooldown_min=120, auto_top_themes=2,
+              auto_theme_members=2)
     kw.update(settings_kw)
     s = dataclasses.replace(config.settings, **kw)
     agents_log = []
@@ -151,7 +167,7 @@ def make_pilot(tmp_path, svc=None, market=None, picks=("2884",), action="buy", *
     picker_client = ScriptedChatClient([picker_reply(*picks)])
     pilot = Autopilot(svc, market, AutopilotStore(tmp_path / "autopilot"), s, workflow_factory=workflow,
                       picker_factory=lambda: stock_picker.create_picker_agent(client=picker_client),
-                      now=Clock())
+                      now=Clock(), themes=themes if themes is not None else {})
     return pilot, svc, market, agents_log, picker_client
 
 
@@ -283,3 +299,169 @@ def test_interval_is_clamped(monkeypatch):
     assert config.load_settings().auto_analysis_interval_min == 15
     monkeypatch.setenv("AUTO_ANALYSIS_INTERVAL_MIN", "999")
     assert config.load_settings().auto_analysis_interval_min == 60
+
+
+# ---------------------------------------------------------------------------
+# 強勢族群
+# ---------------------------------------------------------------------------
+
+from tools import themes as th  # noqa: E402
+
+THEMES = {
+    "記憶體": ["2408", "2344", "2337", "8299"],
+    "航運": ["2603", "2609", "2615"],
+    "金融": ["2884", "2881", "2882"],
+    "電信": ["2412", "3045"],                    # 只有 2 檔，不列入排行
+}
+MOVES = {"2408": 4.0, "2344": 2.5, "2337": 8.5, "8299": -0.5,     # 記憶體：平均 +3.63%，2337 漲太多（過熱）
+         "2603": 6.0, "2609": 5.0, "2615": 4.0,                   # 航運：最強
+         "2884": -1.0, "2881": 0.5, "2882": -0.8,                 # 金融：偏弱
+         "2412": 1.0, "3045": 2.0}
+
+
+def test_theme_strength_ranking():
+    ranking = th.theme_strength(THEMES, {c: {"change_pct": v, "name": c} for c, v in MOVES.items()})
+    assert [t["theme"] for t in ranking] == ["航運", "記憶體", "金融"]          # 電信成員太少
+    mem = ranking[1]
+    assert mem["avg_change_pct"] == 3.62 and mem["up_ratio"] == 0.75 and mem["strong_count"] == 2
+    assert mem["score"] == round(3.625 + 0.25 * 2, 2)
+    assert [m["symbol"] for m in mem["leaders"]][:2] == ["2337", "2408"]
+    assert "記憶體：平均 +3.62%，上漲 3/4 檔" in th.ranking_md(ranking)
+
+
+def test_theme_candidates_skip_overheated_and_weak_themes():
+    ranking = th.theme_strength(THEMES, {c: {"change_pct": v, "name": c} for c, v in MOVES.items()})
+    picked = th.theme_candidates(ranking, top_themes=3, per_theme=2)
+    assert "2337" not in picked                                   # 漲 8.5% → 追高風險，跳過
+    assert picked["2408"] == "強勢族群：記憶體" and picked["2344"] == "強勢族群：記憶體"
+    assert not any(c in picked for c in ("2884", "2881", "2882"))  # 金融平均下跌，不算強勢
+    weak = th.theme_candidates(ranking, top_themes=1, per_theme=1, include={"金融"})
+    assert weak == {"2603": "強勢族群：航運", "2881": "偏好族群：金融"}
+
+
+def test_preference_themes():
+    assert th.preference_themes("偏好記憶體，不要碰航運", THEMES) == ({"記憶體"}, {"航運"})
+    assert th.preference_themes("避開金融和航運，保守一點", THEMES) == (set(), {"金融", "航運"})
+    assert th.preference_themes("", THEMES) == (set(), set())
+
+
+def test_load_themes(tmp_path):
+    assert th.load_themes(tmp_path / "none.json") == {}
+    (tmp_path / "bad.json").write_text("{", encoding="utf-8")
+    assert th.load_themes(tmp_path / "bad.json") == {}
+    assert th.all_members({"a": ["1", "2"], "b": ["2", "3"]}) == ["1", "2", "3"]
+    assert th.themes_of("2", {"a": ["1", "2"], "b": ["2", "3"]}) == ["a", "b"]
+
+
+def test_shipped_themes_file_is_valid():
+    themes = th.load_themes(config.THEMES_PATH)
+    assert {"記憶體", "被動元件"} <= set(themes)
+    for name, codes in themes.items():
+        assert len(codes) >= 3, name
+        assert all(c.isdigit() and len(c) == 4 for c in codes), name
+
+
+def test_default_download_includes_theme_members(monkeypatch, tmp_path):
+    from mcp_servers.twstock_data import replay
+
+    (tmp_path / "t.json").write_text(json.dumps({"themes": {"x": ["2408", "2330"]}}), encoding="utf-8")
+    monkeypatch.setattr(config, "THEMES_PATH", tmp_path / "t.json")
+    s = dataclasses.replace(config.settings, replay_symbols=("2330", "0050"), watchlist_symbols=("3008",))
+    assert replay.default_download_symbols(s) == ["2330", "0050", "3008", "2408"]
+
+
+def test_watchlist_setting(monkeypatch):
+    monkeypatch.setenv("WATCHLIST", "")
+    assert config.load_settings().watchlist == ()
+    monkeypatch.setenv("WATCHLIST", "2330, 8299")
+    assert config.load_settings().watchlist == ("2330", "8299")
+
+
+async def test_round_uses_strong_themes_and_respects_banned_theme(tmp_path):
+    snaps = {c: BULL for c in MOVES}
+    market = FakeMarket(snapshots=snaps, moves=MOVES)
+    prices = FakePrices({c: 50.0 for c in MOVES})
+    pilot, svc, market, agents_log, picker_client = make_pilot(
+        tmp_path, svc=make_svc(tmp_path, prices), market=market, themes=THEMES, picks=("2408",),
+        watchlist_symbols=())
+    pilot.store.set_preferences("偏好記憶體，不要碰航運")
+    cands = await pilot.build_candidates([], set())             # 先看候選（跑完一輪後 2408 會進入冷卻）
+    res = await pilot.run_round()
+
+    codes = {c["symbol"] for c in cands}
+    assert not codes & {"2603", "2609", "2615"}                   # 航運最強，但被偏好排除
+    assert {"2408", "2344"} <= codes and "2337" not in codes      # 記憶體領漲股；過熱的跳過
+    row = next(c for c in cands if c["symbol"] == "2408")
+    assert row["themes"] == ["記憶體"] and row["sources"] == ["強勢族群：記憶體"] and row["overheated"] is False
+    assert all(len(b) <= 20 for b in market.quotes.batches)
+
+    assert [t["theme"] for t in res.themes][0] == "記憶體"         # 排行不含被排除的航運
+    prompt = " ".join(m.text for m in picker_client.requests[0])
+    assert "強勢族群排行" in prompt and "記憶體：平均" in prompt
+    assert res.analyses[0]["symbol"] == "2408" and "強勢族群：記憶體" in res.summary_md()
+
+
+async def test_falls_back_to_replay_symbols_when_theme_quotes_fail(tmp_path):
+    market = FakeMarket(snapshots={"2884": BULL, "2330": BEAR}, quote_error=RuntimeError("連線失敗"))
+    pilot, *_ = make_pilot(tmp_path, market=market, themes=THEMES, watchlist_symbols=())
+    res = await pilot.run_round()
+    assert "備用清單" in res.candidate_note and res.candidates == 2
+
+
+def test_overheated_candidates_sort_last():
+    rows = [{"symbol": "a", "score": 5, "overheated": True}, {"symbol": "b", "score": 1, "overheated": False}]
+    assert [r["symbol"] for r in screener.sort_candidates(rows)] == ["b", "a"]
+
+
+# ---------------------------------------------------------------------------
+# 剔除買不起的股票、持股只在需要時重新分析
+# ---------------------------------------------------------------------------
+
+def test_affordable():
+    assert screener.affordable(100.0, 1_000_000, 0.2, 1000)            # 一張 10 萬 ≤ 20 萬
+    assert not screener.affordable(254.5, 1_000_000, 0.2, 1000)        # 一張 25.45 萬 > 20 萬
+    assert screener.affordable(4220.0, 1_000_000, 0.2, 1)              # 允許零股時買得起
+    assert screener.affordable(None, 1_000_000, 0.2, 1000)             # 沒有價格不剔除
+
+
+def test_holding_needs_review():
+    def review(pnl, signals=(), hours=1.0):
+        return screener.holding_needs_review(pnl, list(signals), 8.0, 15.0, hours, 72)
+
+    assert review(1.0) is None                                         # 穩定 → 不用看
+    assert "接近停損" in review(-4.5) and "接近停利" in review(8.0)
+    assert "kd_death_cross" in review(1.0, ["kd_death_cross", "close_above_ma20"])
+    assert review(1.0, hours=80) == "例行檢查" and review(1.0, hours=None) == "例行檢查"
+
+
+async def test_unaffordable_candidates_are_skipped(tmp_path):
+    market = FakeMarket(snapshots={"2884": BULL, "2330": {**BULL, "close": 254.5}})
+    pilot, *_ = make_pilot(tmp_path, market=market)
+    cands = await pilot.build_candidates([], set())
+    assert [c["symbol"] for c in cands] == ["2884"]
+    assert "一張超過單一個股上限" in pilot.last_candidate_note
+
+
+async def test_stable_holding_is_not_reanalyzed_every_round(tmp_path):
+    prices = FakePrices({"2884": 39.1, "2330": 100.0})
+    svc = make_svc(tmp_path, prices)
+    pilot, svc, market, agents_log, _ = make_pilot(tmp_path, svc=svc, watchlist_symbols=())
+    await pilot.run_round()                                            # 買進 2884，並記錄分析時間
+    assert "2884" in svc.store.load()["positions"]
+
+    pilot.now = Clock(NOW + timedelta(hours=24))
+    positions = (await svc.check_positions_risk())["positions"]
+    cands = await pilot.build_candidates(positions, set())
+    assert "2884" not in [c["symbol"] for c in cands]                  # 穩定持股 → 不列入
+    assert "持股狀況穩定" in pilot.last_candidate_note
+
+    market.snapshots["2884"] = {**BULL, "signals": {"kd_death_cross": True}}
+    pilot._snapshots.clear()
+    cands = {c["symbol"]: c for c in await pilot.build_candidates(positions, set())}   # 轉弱 → 重新分析
+    assert "kd_death_cross" in cands["2884"]["review_reason"]
+
+    market.snapshots["2884"] = BULL
+    pilot._snapshots.clear()
+    pilot.now = Clock(NOW + timedelta(hours=73))                         # 太久沒看 → 例行檢查
+    cands = {c["symbol"]: c for c in await pilot.build_candidates(positions, set())}
+    assert cands["2884"]["review_reason"] == "例行檢查"

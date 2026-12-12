@@ -189,7 +189,8 @@ def usage_detail_md(summary: dict) -> str:
     return "\n".join(lines)
 
 
-def autopilot_md(state: dict, running: bool, prefs: str, entries: list[dict], settings) -> str:
+def autopilot_md(state: dict, running: bool, prefs: str, entries: list[dict], settings,
+                 theme_names: list[str] | None = None) -> str:
     """自動模式的狀態說明。"""
     mode = state.get("mode")
     lines = ["### 🤖 自動模式",
@@ -198,7 +199,10 @@ def autopilot_md(state: dict, running: bool, prefs: str, entries: list[dict], se
              f"- 投資偏好：{prefs or '（尚未設定，採保守原則）'}",
              f"- 每輪間隔 {settings.auto_analysis_interval_min} 分鐘、最多分析 {settings.auto_max_picks} 檔；"
              f"即時模式每日花費上限 ${settings.auto_daily_budget_usd:.2f}",
-             f"- 觀察清單：{'、'.join(settings.watchlist)}",
+             "- 候選股：持股 ＋ 強勢族群（前 "
+             f"{settings.auto_top_themes} 名，每族群取 {settings.auto_theme_members} 檔領漲股，避開過熱）"
+             + (f" ＋ 自選清單 {'、'.join(settings.watchlist)}" if settings.watchlist else ""),
+             f"- 族群設定（themes.json）：{'、'.join(theme_names) if theme_names else '（未設定）'}",
              "- 自動模式不會跳出下單確認，但風控仍有否決權、每筆交易都記錄理由；全部是模擬交易。"]
     if state.get("last_report"):
         lines.append(f"- 最近的每日報告：`{state['last_report']}`")

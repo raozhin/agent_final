@@ -52,6 +52,34 @@ def candidate_row(symbol: str, name: str | None, snapshot: dict | None, sources:
     return row
 
 
+def affordable(price: float | None, equity: float, max_position_pct: float, lot_size: int) -> bool:
+    """一個交易單位（一張）的金額是否在單一個股上限內；買不起的股票分析了也無法下單。"""
+    if not price or equity <= 0:
+        return True                      # 沒有價格資料時不剔除，交給後續流程判斷
+    return price * lot_size <= equity * max_position_pct
+
+
+def holding_needs_review(pnl_pct: float | None, signals: list[str], stop_loss_pct: float,
+                         take_profit_pct: float, hours_since: float | None, review_hours: float) -> str | None:
+    """持股是否需要重新分析；需要時回傳原因，不需要回傳 None。
+
+    - 虧損達停損的一半、或獲利達停利的一半（接近出場點）
+    - 出現轉弱訊號（BEAR_SIGNALS）
+    - 太久沒有分析（或從未分析）
+    """
+    if pnl_pct is not None and pnl_pct <= -stop_loss_pct / 2:
+        return f"虧損 {pnl_pct:.2f}%，接近停損 -{stop_loss_pct:g}%"
+    if pnl_pct is not None and pnl_pct >= take_profit_pct / 2:
+        return f"獲利 {pnl_pct:.2f}%，接近停利 +{take_profit_pct:g}%"
+    weak = [s for s in signals if s in BEAR_SIGNALS]
+    if weak:
+        return "出現轉弱訊號：" + "、".join(weak)
+    if hours_since is None or hours_since >= review_hours:
+        return "例行檢查"
+    return None
+
+
 def sort_candidates(rows: list[dict]) -> list[dict]:
-    """持股優先，其次依分數高低。"""
-    return sorted(rows, key=lambda r: (0 if r.get("holding") else 1, -(r.get("score") or -99)))
+    """持股優先；其次未過熱的優先；再依技術分數高低。"""
+    return sorted(rows, key=lambda r: (0 if r.get("holding") else 1, 1 if r.get("overheated") else 0,
+                                       -(r.get("score") or -99)))

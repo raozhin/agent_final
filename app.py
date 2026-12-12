@@ -414,6 +414,7 @@ def _autopilot_actions(running: bool) -> list[cl.Action]:
         actions.append(cl.Action(name="autopilot_start", payload={"kind": "live"}, label="▶️ 開始即時自動模式"))
     else:
         actions.append(cl.Action(name="autopilot_start", payload={"kind": "replay"}, label="▶️ 自動回放 N 個交易日"))
+    actions.append(cl.Action(name="autopilot_summary", payload={}, label="📈 試跑成績"))
     actions.append(cl.Action(name="autopilot", payload={}, label="🔄 重新整理狀態"))
     return actions
 
@@ -421,8 +422,10 @@ def _autopilot_actions(running: bool) -> list[cl.Action]:
 async def _show_autopilot(prefix: str = "") -> None:
     store = _pilot_store()
     running = store.is_running()
+    from tools.themes import load_themes
+
     content = autopilot_md(store.state(), running, store.preferences(), store.log_entries(limit=3),
-                           config.settings)
+                           config.settings, list(load_themes(config.THEMES_PATH)))
     await cl.Message(content=(prefix + "\n\n" if prefix else "") + content,
                      actions=_autopilot_actions(running)).send()
     await _refresh_panel()
@@ -438,7 +441,8 @@ async def on_autopilot_prefs(action: cl.Action):
     store = _pilot_store()
     async with ui_task():
         res = await cl.AskUserMessage(
-            content="請用一段話描述你的投資偏好（例如「偏好半導體和金融股，保守一點，不要碰航運」）。"
+            content="請用一段話描述你的投資偏好（例如「偏好記憶體和被動元件，保守一點，不要碰航運」）。"
+                    "提到 themes.json 裡的族群名稱時，該族群會被列入候選或排除。"
                     f"\n目前：{store.preferences() or '（未設定）'}", timeout=300).send()
         text = (res or {}).get("output", "").strip()
         if not text:
@@ -474,6 +478,23 @@ async def on_autopilot_start(action: cl.Action):
             return
     await _show_autopilot(f"▶️ 自動模式已在背景啟動（程式編號 {pid}）。關掉瀏覽器也會繼續執行；"
                           "按「重新整理狀態」查看最新進度。")
+
+
+@cl.action_callback("autopilot_summary")
+async def on_autopilot_summary(action: cl.Action):
+    """試跑成績：數字全部由 tools/performance.py 計算，不經過模型（不花錢）。"""
+    from agents.autopilot import compute_performance
+    from tools.performance import summary_md
+
+    try:
+        account, market = cl.user_session.get("account"), cl.user_session.get("market")
+        s = await compute_performance(account, _pilot_store(), config.settings.mode, market.history)
+        content = summary_md(s, config.settings.mode)
+        if not s["days"]:
+            content += "\n\n（還沒有權益紀錄：自動模式每天收盤後寫每日報告時會記一筆。）"
+    except Exception as exc:
+        content = f"❌ 無法計算試跑成績：{exc}"
+    await cl.Message(content=content, actions=_autopilot_actions(_pilot_store().is_running())).send()
 
 
 @cl.action_callback("autopilot_stop")

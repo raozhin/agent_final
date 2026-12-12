@@ -94,6 +94,10 @@ CHAT_INSTRUCTIONS = """
 - get_account_overview：查詢模擬帳戶現金、持股、損益
 - check_positions：巡檢持股是否觸發停損／停利
 - run_trading_workflow：對一檔股票執行完整交易流程（技術面＋新聞面→決策→風控→人工確認→模擬下單）
+- get_trade_history：查詢過去的成交／被拒委託，含每筆的技術面、新聞面與風控依據
+- list_daily_reports、read_daily_report：列出與讀取自動模式的每日報告（data/reports）
+- get_performance：試跑成績（報酬率、同期 0050、最大回撤、勝率、花費）
+- 使用者問「之前為什麼買／賣某檔」「這兩週表現如何」時，用上面三類工具查紀錄後回答，引用紀錄中的理由與數字。
 
 ## 使用原則
 - 使用者只是詢問技術面或新聞時，呼叫對應的分析工具即可，不要執行交易流程。
@@ -158,6 +162,8 @@ class ChatOrchestrator:
             self.last_report = report
             return report.summary_markdown()
 
+        history_tools = self._history_tools(account)
+
         if client is None:
             from agents.llm import create_chat_client
 
@@ -168,11 +174,55 @@ class ChatOrchestrator:
             client=client,
             instructions=CHAT_INSTRUCTIONS + "\n- 使用者詢問交易策略或規則時，先用 load_skill 載入 trading-strategy 技能再回答。",
             name="Orchestrator",
-            tools=[tech_tool, news_tool, get_account_overview, check_positions, run_trading_workflow],
+            tools=[tech_tool, news_tool, get_account_overview, check_positions, run_trading_workflow,
+                   *history_tools],
             context_providers=[skills_provider(STRATEGY)],
             middleware=usage_middleware("OrchestratorChat"),
         )
         self.session = self.agent.create_session()  # 多輪對話：保存上下文
+
+    @staticmethod
+    def _history_tools(account, store=None, history=None) -> list:
+        """查歷史紀錄的工具（檔案系統操作：讀取委託紀錄 JSON 與每日報告 Markdown）。"""
+        import config
+        from agents.autopilot import AutopilotStore, compute_performance
+
+        def _store():
+            return store or AutopilotStore.default()
+
+        async def get_trade_history(symbol: str | None = None, limit: int = 10) -> dict:
+            """查詢模擬帳戶過去的委託（最新在前），含每筆的技術面、新聞面理由與風控檢查結果。
+            symbol 為股票代號（選填，省略時查全部）；limit 為筆數（1–50）。"""
+            res = await account.get_order_history(limit=max(1, min(50, limit)), symbol=symbol)
+            return res
+
+        def list_daily_reports() -> dict:
+            """列出自動模式產生的每日報告日期（目前模式：即時或回放）。"""
+            folder = _store().reports_dir(config.settings.mode)
+            days = sorted((p.stem for p in folder.glob("*.md") if p.stem != "summary"), reverse=True)
+            return {"mode": config.settings.mode, "days": days[:60]}
+
+        def read_daily_report(day: str) -> dict:
+            """讀取某一天（YYYY-MM-DD）的自動模式每日報告全文。"""
+            import re
+
+            if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day or ""):
+                return {"ok": False, "error": "日期格式必須是 YYYY-MM-DD"}
+            path = _store().reports_dir(config.settings.mode) / f"{day}.md"
+            if not path.exists():
+                return {"ok": False, "error": f"沒有 {day} 的報告，可先用 list_daily_reports 查有哪些日期"}
+            return {"ok": True, "day": day, "content": path.read_text(encoding="utf-8")[:12000]}
+
+        async def get_performance() -> dict:
+            """試跑成績：總報酬率、同期 0050 報酬率、超額報酬、最大回撤、勝率、交易筆數、自動模式花費（程式計算）。"""
+            hist = history
+            if hist is None:
+                from mcp_servers.twstock_data.server import TwStockService
+
+                hist = TwStockService.default().history
+            return await compute_performance(account, _store(), config.settings.mode, hist)
+
+        return [get_trade_history, list_daily_reports, read_daily_report, get_performance]
 
     def run(self, message: str, stream: bool = False):
         """送出一則使用者訊息（同一個 session，保留前文）。"""

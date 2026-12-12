@@ -17,14 +17,16 @@ from agents.usage import usage_middleware
 NAME = "StockPicker"
 
 INSTRUCTIONS = """
-你是台股模擬交易系統的「選股助理」。每一輪會收到一張候選股票表（數字已由程式算好）與使用者的投資偏好，
-請挑出這一輪最值得做完整分析（技術面＋新聞面＋風控）的股票。
+你是台股模擬交易系統的「選股助理」。每一輪會收到「強勢族群排行」、一張候選股票表（數字都已由程式算好）
+與使用者的投資偏好，請挑出這一輪最值得做完整分析（技術面＋新聞面＋風控）的股票。
+候選股主要來自今天最強的族群（類股題材）中的領漲股，sources 欄位說明它為什麼被列入。
 
 ## 規則
 - 只能從候選表中挑選，最多挑 {max_picks} 檔；沒有值得分析的就少挑或不挑。
 - 必須遵守使用者偏好中的排除條件（例如「不要碰某產業」）；偏好只能讓你更保守，不能要求放寬風控。
-- 已持有且接近停損或停利、或技術面明顯轉弱的持股，優先挑選（需要判斷是否賣出）。
-- 未持有的股票，優先挑技術面分數（score）較高、且符合使用者偏好的。
+- 候選表中的持股都是程式判斷需要重新檢查的（review_reason 說明原因：接近停損停利、轉弱或例行檢查），優先挑選。
+- 未持有的股票，優先挑「強勢族群中、技術面分數（score）較高、且符合使用者偏好」的。
+- overheated 為 true（當日漲幅已大或 RSI 過熱）的股票有追高風險，除非沒有更好的選擇，否則不要挑。
 - 不要自行計算任何數字；reason 用繁體中文一句話，引用候選表中的訊號或數字。
 - 你只決定「要不要分析」，買賣由後續流程決定。
 """.strip()
@@ -49,10 +51,11 @@ def create_picker_agent(client=None, max_picks: int = 3) -> Agent:
                  description="依使用者偏好挑選本輪要分析的股票", middleware=usage_middleware(NAME))
 
 
-def build_prompt(candidates: list[dict], preferences: str | None, context: str) -> str:
+def build_prompt(candidates: list[dict], preferences: str | None, context: str, ranking: str | None = None) -> str:
     return (
         f"{context}\n\n"
         f"【使用者投資偏好】\n{preferences or '（未設定，採保守原則）'}\n\n"
+        f"【強勢族群排行（程式計算）】\n{ranking or '（無法取得族群資料）'}\n\n"
         f"【候選股票表（JSON，數字由程式計算）】\n{json.dumps(candidates, ensure_ascii=False)}\n\n"
         "請挑出這一輪要完整分析的股票。"
     )

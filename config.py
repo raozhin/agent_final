@@ -19,6 +19,8 @@ DATA_DIR = BASE_DIR / "data"
 REPLAY_DIR = Path(os.getenv("REPLAY_DATA_DIR") or DATA_DIR / "replay")
 SKILLS_DIR = BASE_DIR / "skills"
 USAGE_LOG_PATH = DATA_DIR / "usage_log.csv"
+# 自動模式的族群定義（可自行編輯）
+THEMES_PATH = Path(os.getenv("THEMES_PATH") or BASE_DIR / "themes.json")
 
 # 載入 .env（若不存在也不會報錯；已存在的系統環境變數優先）
 load_dotenv(BASE_DIR / ".env")
@@ -89,7 +91,7 @@ class Settings:
     # ===== 人機協作 / 模擬帳戶 =====
     require_order_confirmation: bool = True
     initial_cash_twd: float = 1_000_000
-    allow_odd_lot: bool = False             # 是否允許零股（非 1000 股倍數）
+    allow_odd_lot: bool = True              # 是否允許零股（非 1000 股倍數）
     allow_after_hours_orders: bool = False  # 非交易時段是否允許即時模式模擬下單（開發測試用）
     commission_discount: float = 1.0        # 手續費折扣，例如 6 折填 0.6
 
@@ -105,14 +107,18 @@ class Settings:
     # ---- 自動模式（autopilot） ----
     auto_max_picks: int = 3                 # 每輪最多完整分析幾檔（不含停損／停利出場）
     auto_daily_budget_usd: float = 1.5      # 即時自動模式每天的花費上限
-    auto_screen_top_n: int = 20             # 從盤後資料依成交金額取前 N 檔當候選
+    auto_screen_top_n: int = 0              # （選填）另外從盤後資料依成交金額取前 N 檔當候選；0 表示不用
+    auto_holding_review_hours: int = 72     # 狀況穩定的持股多久例行重新分析一次（小時）
+    auto_top_themes: int = 3                # 強勢族群取前幾名
+    auto_theme_members: int = 4             # 每個強勢族群取漲幅前幾名成員
+    watchlist_symbols: tuple[str, ...] = () # 自選清單（每輪必看）；預設空的，由強勢族群決定候選
     auto_cooldown_min: int = 120            # 同一檔股票分析後，多久內不再重複分析
     news_cache_enabled: bool = True         # 新聞結果每檔每天只搜尋一次
 
     @property
     def watchlist(self) -> tuple[str, ...]:
-        """觀察清單：與回放股票共用 REPLAY_SYMBOLS 設定。"""
-        return self.replay_symbols
+        """自選清單（WATCHLIST）：自動模式每輪必看的股票，預設空的。"""
+        return self.watchlist_symbols
 
     @property
     def orchestrator_deployment(self) -> str:
@@ -152,7 +158,7 @@ def load_settings() -> Settings:
         auto_analysis_interval_min=min(60, max(15, _get_int("AUTO_ANALYSIS_INTERVAL_MIN", 30))),
         require_order_confirmation=_get_bool("REQUIRE_ORDER_CONFIRMATION", True),
         initial_cash_twd=_get_float("INITIAL_CASH_TWD", 1_000_000),
-        allow_odd_lot=_get_bool("ALLOW_ODD_LOT", False),
+        allow_odd_lot=_get_bool("ALLOW_ODD_LOT", True),
         allow_after_hours_orders=_get_bool("ALLOW_AFTER_HOURS_ORDERS", False),
         commission_discount=_get_float("COMMISSION_DISCOUNT", 1.0),
         max_position_pct=_get_float("MAX_POSITION_PCT", 0.20),
@@ -166,7 +172,11 @@ def load_settings() -> Settings:
             "REPLAY_SYMBOLS", "2330,2317,2454,2884,2881,2603,2412,0050").split(",") if x.strip()),
         auto_max_picks=min(5, max(1, _get_int("AUTO_MAX_PICKS", 3))),
         auto_daily_budget_usd=_get_float("AUTO_DAILY_BUDGET_USD", 1.5),
-        auto_screen_top_n=_get_int("AUTO_SCREEN_TOP_N", 20),
+        auto_screen_top_n=_get_int("AUTO_SCREEN_TOP_N", 0),
+        auto_holding_review_hours=min(240, max(1, _get_int("AUTO_HOLDING_REVIEW_HOURS", 72))),
+        auto_top_themes=_get_int("AUTO_TOP_THEMES", 3),
+        auto_theme_members=_get_int("AUTO_THEME_MEMBERS", 4),
+        watchlist_symbols=tuple(x.strip() for x in os.getenv("WATCHLIST", "").split(",") if x.strip()),
         auto_cooldown_min=_get_int("AUTO_COOLDOWN_MIN", 120),
         news_cache_enabled=_get_bool("NEWS_CACHE_ENABLED", True),
     )

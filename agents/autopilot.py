@@ -14,6 +14,7 @@
     python -m agents.autopilot once                # 只跑一輪（測試用）
     python -m agents.autopilot prefs "偏好半導體，保守一點"
     python -m agents.autopilot status | stop | report [YYYY-MM-DD]
+    python -m agents.autopilot summary [--replay]  # 試跑成績摘要
 """
 
 from __future__ import annotations
@@ -34,6 +35,8 @@ from agents.usage import BudgetExceededError, get_ledger
 from mcp_servers.filelock import exclusive_lock
 from mcp_servers.twstock_data.market_hours import now_tpe
 from tools import screener
+from tools import performance as performance_mod
+from tools import themes as themes_mod
 
 logger = logging.getLogger("autopilot")
 
@@ -69,6 +72,10 @@ class AutopilotStore:
     @property
     def log_path(self) -> Path:
         return self.root / "log.jsonl"
+
+    @property
+    def equity_path(self) -> Path:
+        return self.root / "equity.jsonl"
 
     @property
     def process_log_path(self) -> Path:
@@ -141,6 +148,30 @@ class AutopilotStore:
             out.append(e)
         return out[-limit:] if limit else out
 
+    # ---- 權益曲線（每天收盤後一筆，用來算報酬率與最大回撤） ----
+    def record_equity(self, mode: str, day: str, acct: dict) -> None:
+        with self._lock():
+            curve = [p for p in self._read_equity() if not (p["mode"] == mode and p["date"] == day)]
+            curve.append({"mode": mode, "date": day, "equity": acct.get("equity"), "cash": acct.get("cash"),
+                          "market_value": acct.get("market_value")})
+            curve.sort(key=lambda p: (p["mode"], p["date"]))
+            self.equity_path.write_text("".join(json.dumps(p, ensure_ascii=False) + "\n" for p in curve),
+                                        encoding="utf-8")
+
+    def _read_equity(self) -> list[dict]:
+        if not self.equity_path.exists():
+            return []
+        out = []
+        for line in self.equity_path.read_text(encoding="utf-8").splitlines():
+            try:
+                out.append(json.loads(line))
+            except ValueError:
+                continue
+        return out
+
+    def equity_curve(self, mode: str) -> list[dict]:
+        return [p for p in self._read_equity() if p["mode"] == mode and p.get("equity") is not None]
+
     def last_analyzed(self, mode: str) -> dict[str, datetime]:
         """各股票最近一次被完整分析的時間（冷卻時間用）。"""
         last: dict[str, datetime] = {}
@@ -154,6 +185,31 @@ class AutopilotStore:
 # 一輪
 # ---------------------------------------------------------------------------
 
+async def benchmark_closes(history, start: str, end: str, symbol: str = "0050") -> dict | None:
+    """同期大盤對照：0050 在起訖日（或之前最近交易日）的收盤價。"""
+    try:
+        df, _ = await history.get_daily(symbol, period="1y")
+    except Exception as exc:
+        logger.warning("取得 %s 歷史資料失敗：%s", symbol, exc)
+        return None
+    closes = {str(ts)[:10]: float(c) for ts, c in df["close"].items()}
+
+    def close_on(day: str) -> float | None:
+        days = [d for d in closes if d <= day]
+        return closes[max(days)] if days else None
+
+    return {"symbol": symbol, "start_close": close_on(start), "end_close": close_on(end)}
+
+
+async def compute_performance(account, store: "AutopilotStore", mode: str, history=None) -> dict:
+    """試跑成績：帳戶、權益曲線、委託紀錄、自動模式紀錄 ＋ 同期 0050。"""
+    acct = await account.get_account()
+    curve = store.equity_curve(mode)
+    bench = await benchmark_closes(history, curve[0]["date"], curve[-1]["date"]) if curve and history else None
+    orders = [o for o in account.store.load()["orders"] if o.get("mode", mode) == mode]
+    return performance_mod.summarize(acct, curve, orders, store.log_entries(mode=mode), bench)
+
+
 @dataclass
 class RoundResult:
     time: str
@@ -165,6 +221,8 @@ class RoundResult:
     analyses: list[dict] = field(default_factory=list)
     candidates: int = 0
     cost_usd: float = 0.0
+    themes: list[dict] = field(default_factory=list)   # 本輪強勢族群排行（前幾名）
+    candidate_note: str | None = None                  # 候選來源的補充說明（例如改用備用清單）
 
     def to_dict(self) -> dict:
         return dict(self.__dict__)
@@ -174,6 +232,12 @@ class RoundResult:
         if self.skipped:
             return f"{head}：略過（{self.skipped}）"
         lines = [f"{head}：候選 {self.candidates} 檔，估算花費 ${self.cost_usd:.4f}"]
+        if self.themes:
+            lines.append("- 強勢族群：" + "、".join(
+                f"{t['theme']} {t['avg_change_pct']:+.2f}%（{round(t['up_ratio'] * t['members_quoted'])}/"
+                f"{t['members_quoted']} 上漲）" for t in self.themes))
+        if self.candidate_note:
+            lines.append(f"- 候選說明：{self.candidate_note}")
         for x in self.exits:
             lines.append(f"- 🛑 {x['symbol']} {x.get('name') or ''} {x.get('exit_reason')}出場 → {x['outcome_label']}")
         if self.picker_note:
@@ -209,7 +273,7 @@ class Autopilot:
                  workflow_factory: Callable[[], Any] | None = None,
                  picker_factory: Callable[[], Any] | None = None,
                  now: Callable[[], datetime] | None = None,
-                 replay_data=None):
+                 replay_data=None, themes: dict[str, list[str]] | None = None):
         from config import settings as default_settings
 
         self.account = account
@@ -224,6 +288,9 @@ class Autopilot:
         self._looping = False   # 由 run_live／run_replay 執行時，才會檢查使用者的停止指令
         self._snapshots: dict[tuple[str, str], dict | None] = {}   # (日期, 代號) → 指標（日 K 盤中不變，當天快取）
         self._names: dict[str, str] = {}
+        self._themes = themes
+        self.last_ranking: list[dict] = []
+        self.last_candidate_note: str | None = None
 
     @classmethod
     def default(cls) -> "Autopilot":
@@ -256,14 +323,42 @@ class Autopilot:
             self._snapshots[key] = res.get("indicators") if res.get("ok") else None
         return self._snapshots[key]
 
+    @property
+    def themes(self) -> dict[str, list[str]]:
+        if self._themes is None:
+            from config import THEMES_PATH
+
+            self._themes = themes_mod.load_themes(THEMES_PATH)
+        return self._themes
+
+    async def _quotes_for(self, codes: list[str]) -> dict[str, dict]:
+        """分批取得報價（即時報價每次最多 20 檔，限速由報價用戶端負責）；失敗的批次略過。"""
+        out: dict[str, dict] = {}
+        for i in range(0, len(codes), 20):
+            try:
+                out.update(await self.market.quotes.get_quotes(codes[i:i + 20]))
+            except Exception as exc:
+                logger.warning("取得族群報價失敗：%s", exc)
+        for code, q in out.items():
+            if q.get("name"):
+                self._names.setdefault(code, q["name"])
+        return out
+
+    async def theme_ranking(self) -> list[dict]:
+        """強勢族群排行（數字由 Python 計算）。"""
+        if not self.themes:
+            return []
+        quotes = await self._quotes_for(themes_mod.all_members(self.themes))
+        return themes_mod.theme_strength(self.themes, quotes)
+
     async def _screened(self) -> list[dict]:
-        """即時模式：盤後資料成交金額前 N 檔（失敗時略過，只用觀察清單）。"""
+        """（選填）即時模式：盤後資料成交金額前 N 檔。"""
         if self.mode == "replay" or self.settings.auto_screen_top_n <= 0:
             return []
         try:
             rows = await self.market.daily.all_rows()
         except Exception as exc:
-            logger.warning("取得盤後資料失敗，只用觀察清單：%s", exc)
+            logger.warning("取得盤後資料失敗：%s", exc)
             return []
         return screener.universe_from_daily(rows, self.settings.auto_screen_top_n)
 
@@ -275,28 +370,81 @@ class Autopilot:
         return None
 
     async def build_candidates(self, positions: list[dict], exclude: set[str]) -> list[dict]:
-        sources: dict[str, list[str]] = {}
+        """候選股 ＝ 持股 ＋ 強勢族群（與偏好指定族群）的領漲股 ＋ 自選清單 ＋（選填）成交金額前段。"""
         held = {p["symbol"]: p for p in positions}
+        wanted, banned = themes_mod.preference_themes(self.store.preferences(), self.themes)
+        ranking = await self.theme_ranking()
+        self.last_ranking = [t for t in ranking if t["theme"] not in banned]
+        self.last_candidate_note = None
+
+        sources: dict[str, list[str]] = {}
         for code in held:
             sources.setdefault(code, []).append("持股")
+        for code, label in themes_mod.theme_candidates(
+                self.last_ranking, self.settings.auto_top_themes, self.settings.auto_theme_members, wanted).items():
+            sources.setdefault(code, []).append(label)
         for code in self.settings.watchlist:
-            sources.setdefault(code, []).append("觀察清單")
+            sources.setdefault(code, []).append("自選清單")
         for r in await self._screened():
             self._names.setdefault(r["symbol"], r.get("name"))
             sources.setdefault(r["symbol"], []).append("成交金額前段")
+        if not ranking and len(sources) == len(held):
+            # 抓不到族群報價（或沒有族群設定）：暫時改用備用清單，避免整輪空轉
+            self.last_candidate_note = "族群報價無法取得，暫時改用備用清單（REPLAY_SYMBOLS）"
+            for code in self.settings.replay_symbols:
+                sources.setdefault(code, []).append("備用清單")
 
-        # 冷卻時間：近期分析過的未持有股票先跳過（持股一律保留，才能判斷是否賣出）
+        # 排除：剛出場的、偏好排除族群的成員（持股除外）、冷卻時間內分析過的未持有股票
+        banned_codes = {c for t in banned for c in self.themes.get(t, [])}
         now = self.now()
         cooldown = timedelta(minutes=self.settings.auto_cooldown_min)
-        recent = {c for c, t in self.store.last_analyzed(self.mode).items() if now - t < cooldown}
+        last = self.store.last_analyzed(self.mode)
+        recent = {c for c, t in last.items() if now - t < cooldown}
+        equity, risk, lot = await self._sizing()
 
-        rows = []
+        rows, unaffordable, stable = [], [], []
         for code, src in sources.items():
-            if code in exclude or (code in recent and code not in held):
+            if code in exclude or (code not in held and (code in recent or code in banned_codes)):
                 continue
             name = (held.get(code) or {}).get("name") or self._name(code)
-            rows.append(screener.candidate_row(code, name, await self._snapshot(code), src, held.get(code)))
+            row = screener.candidate_row(code, name, await self._snapshot(code), src, held.get(code))
+            if code in held:
+                # 持股：只有接近停損停利、轉弱或太久沒看時才重新分析，避免每輪重複花錢
+                hours = (now - last[code]).total_seconds() / 3600 if code in last else None
+                why = screener.holding_needs_review(
+                    held[code].get("pnl_pct"), row.get("signals", []), risk.stop_loss_pct,
+                    risk.take_profit_pct, hours, self.settings.auto_holding_review_hours)
+                if why is None:
+                    stable.append(name or code)
+                    continue
+                row["review_reason"] = why
+            elif not screener.affordable(row.get("close"), equity, risk.max_position_pct, lot):
+                unaffordable.append(name or code)     # 一張超過單一個股上限，分析了也買不了
+                continue
+            row["themes"] = themes_mod.themes_of(code, self.themes)
+            row["overheated"] = themes_mod.is_overheated(row)
+            rows.append(row)
+        notes = [self.last_candidate_note] if self.last_candidate_note else []
+        if stable:
+            notes.append(f"持股狀況穩定、本輪不重新分析：{'、'.join(stable)}")
+        if unaffordable:
+            notes.append(f"一張超過單一個股上限而略過：{'、'.join(unaffordable)}")
+        self.last_candidate_note = "；".join(notes) or None
         return screener.sort_candidates(rows)
+
+    async def _sizing(self) -> tuple[float, object, int]:
+        """總資產與風控規則（剔除買不起的候選股用）；取不到時總資產回傳 0（不剔除）。"""
+        from tools.risk_rules import RiskRules
+
+        rules = getattr(self.account, "rules", None)
+        risk = getattr(rules, "risk", None) or RiskRules()
+        lot = getattr(rules, "lot_size", None) or risk.lot_size
+        try:
+            acct = await self.account.get_account()
+            equity = float(acct.get("equity") or 0) if acct.get("ok", True) else 0.0
+        except Exception:
+            equity = 0.0
+        return equity, risk, lot
 
     # ---- 一輪 ----
     def _context(self) -> str:
@@ -352,10 +500,14 @@ class Autopilot:
             # ---- 2. 候選股與選股 Agent ----
             candidates = await self.build_candidates(positions, exited)
             result.candidates = len(candidates)
+            result.candidate_note = self.last_candidate_note
+            result.themes = [{k: t[k] for k in ("theme", "avg_change_pct", "up_ratio", "members_quoted", "score")}
+                             for t in self.last_ranking[:self.settings.auto_top_themes]]
             if not candidates or await self._skip_reason(max_cost, cost_start):
                 return result
             r = await self.picker().run(
-                stock_picker.build_prompt(candidates, self.store.preferences(), self._context()),
+                stock_picker.build_prompt(candidates, self.store.preferences(), self._context(),
+                                          themes_mod.ranking_md(self.last_ranking)),
                 options={"response_format": stock_picker.PickList})
             picks = r.value if isinstance(r.value, stock_picker.PickList) else \
                 stock_picker.PickList.model_validate_json(r.text)
@@ -390,6 +542,8 @@ class Autopilot:
 
         day = day or self.now().date().isoformat()
         acct = await self.account.get_account()
+        if acct.get("ok", True):
+            self.store.record_equity(self.mode, day, acct)
         orders = [o for o in self.store_orders() if o["time"].startswith(day)]
         rounds = self.store.log_entries(day=day, mode=self.mode)
         lines = [f"# 自動模式每日報告 {day}（{'回放' if self.mode == 'replay' else '即時'}）", ""]
@@ -411,6 +565,17 @@ class Autopilot:
         path = self.store.reports_dir(self.mode) / f"{day}.md"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("\n".join(lines), encoding="utf-8")
+        return path
+
+    async def performance(self) -> dict:
+        """試跑成績摘要（全部由 tools/performance.py 計算）。"""
+        return await compute_performance(self.account, self.store, self.mode, self.market.history)
+
+    async def write_summary(self) -> Path:
+        s = await self.performance()
+        path = self.store.reports_dir(self.mode) / "summary.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(performance_mod.summary_md(s, self.mode), encoding="utf-8")
         return path
 
     def store_orders(self) -> list[dict]:
@@ -537,11 +702,15 @@ async def _main(args) -> int:
         print("已送出停止指令（最多約 30 秒內停止）")
         return 0
 
-    if args.cmd == "replay":
+    if args.cmd == "replay" or getattr(args, "replay", False):
         config.set_mode("replay")
     pilot = Autopilot.default()
     if args.cmd == "report":
         print(await pilot.write_daily_report(args.day))
+        return 0
+    if args.cmd == "summary":
+        path = await pilot.write_summary()
+        print(path.read_text(encoding="utf-8"))
         return 0
     if args.cmd == "once":
         res = await pilot.run_round()
@@ -575,6 +744,8 @@ def main() -> None:
     sub.add_parser("stop")
     rr = sub.add_parser("report", help="產生每日報告")
     rr.add_argument("day", nargs="?")
+    sm = sub.add_parser("summary", help="試跑成績摘要（報酬率、0050 對照、最大回撤、勝率）")
+    sm.add_argument("--replay", action="store_true", help="看回放帳戶的成績")
     sys.exit(asyncio.run(_main(parser.parse_args())))
 
 

@@ -325,11 +325,36 @@ def _lookup_names(codes: list[str]) -> dict[str, str]:
     from .http_utils import fetch_json
     from .realtime import RealtimeQuoteClient
 
+    from .realtime import MAX_SYMBOLS_PER_REQUEST
+
+    async def run() -> dict[str, str]:
+        client, names = RealtimeQuoteClient(fetch_json), {}
+        for i in range(0, len(codes), MAX_SYMBOLS_PER_REQUEST):
+            if i:
+                await asyncio.sleep(5.1)          # mis.twse：每 5 秒最多 1 次請求
+            try:
+                quotes = await client.get_quotes(codes[i:i + MAX_SYMBOLS_PER_REQUEST])
+            except Exception:
+                continue
+            names.update({c: q.get("name") for c, q in quotes.items() if q.get("name")})
+        return names
+
     try:
-        quotes = asyncio.run(RealtimeQuoteClient(fetch_json).get_quotes(codes))
-        return {c: q.get("name") for c, q in quotes.items() if q.get("name")}
+        return asyncio.run(run())
     except Exception:
         return {}
+
+
+def default_download_symbols(settings) -> list[str]:
+    """預設下載：REPLAY_SYMBOLS ＋ 自選清單 ＋ themes.json 的族群成員。"""
+    from config import THEMES_PATH
+    from tools.themes import all_members, load_themes
+
+    out: list[str] = []
+    for code in [*settings.replay_symbols, *settings.watchlist, *all_members(load_themes(THEMES_PATH))]:
+        if code not in out:
+            out.append(code)
+    return out
 
 
 def default_data() -> ReplayData:
@@ -342,7 +367,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="歷史回放資料管理")
     sub = parser.add_subparsers(dest="cmd", required=True)
     p_dl = sub.add_parser("download", help="下載日 K")
-    p_dl.add_argument("symbols", nargs="*", help="股票代號；省略時用設定檔的 REPLAY_SYMBOLS")
+    p_dl.add_argument("symbols", nargs="*", help="股票代號；省略時用 REPLAY_SYMBOLS＋WATCHLIST＋themes.json 的族群成員")
     p_dl.add_argument("--start", help="開始日期（預設約 1.5 年前，指標需要足夠的歷史）")
     p_dl.add_argument("--end", help="結束日期（預設今天）")
     sub.add_parser("status", help="顯示回放資料與回放日")
@@ -357,7 +382,7 @@ def main() -> None:
         if args.cmd == "download":
             from config import settings
 
-            symbols = args.symbols or settings.replay_symbols
+            symbols = args.symbols or default_download_symbols(settings)
             end = date.fromisoformat(args.end) if args.end else now_tpe().date()
             start = date.fromisoformat(args.start) if args.start else end - timedelta(days=550)
             codes = [normalize_symbol(s) for s in symbols]
